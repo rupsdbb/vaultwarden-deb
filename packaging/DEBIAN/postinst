@@ -21,6 +21,8 @@ if [ "$1" = configure ]; then
     fi
     # An enabled site gets the new template; a failure only warns.
     vaultwarden-nginx refresh || true
+    # Settings this release no longer knows (renamed or retired upstream): warn, never fail.
+    /usr/libexec/vaultwarden/check-settings --quiet || true
 fi
 
 if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then

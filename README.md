@@ -43,13 +43,14 @@ sudo apt update && sudo apt install vaultwarden
 |---|---|---|
 | image index and linux/amd64, linux/arm64 manifests | `ghcr.io/dani-garcia/vaultwarden:VERSION` | recorded in `upstream-reviewed/image-pins`; must match on every build |
 | `/vaultwarden`, `/web-vault` | the image layers | sha256 of every manifest and layer; version label = VERSION |
-| container recipes (`docker/Dockerfile.debian`, `start.sh`, `healthcheck.sh`), `LICENSE.txt` | GitHub at the image's commit label | compared with `upstream-reviewed/` |
+| container recipes (`docker/Dockerfile.debian`, `start.sh`, `healthcheck.sh`), the settings list `.env.template`, `LICENSE.txt` | GitHub at the image's commit label | compared with `upstream-reviewed/` |
 
 **Review gate.** A release not yet in `upstream-reviewed/image-pins` stops the build (exit 3)
 with the digest line to record. Read the release notes, then
 `build-vaultwarden-deb.sh VERSION --accept-upstream` and commit `upstream-reviewed/`. The same
-happens when the container recipes or the licence change (the systemd unit re-implements how
-the container starts the server). A recorded release whose digests changed upstream
+happens when the container recipes, the settings list or the licence change (the systemd unit
+re-implements how the container starts the server; the settings diff shows added, renamed or
+retired settings). A recorded release whose digests changed upstream
 (re-tagged) is refused outright.
 
 **Checks before packaging:** CPU type of the binary; it links only libraries the package
@@ -137,7 +138,8 @@ certificate and never overwrites a site file it did not write.
 
 Defaults in the settings file: signups and organisation invitations off (`/admin` can still
 invite once `ADMIN_TOKEN` is set: `vaultwarden hash`). The settings file is written once and
-never touched by upgrades (not a conffile). A `DATA_FOLDER` elsewhere needs a
+never touched by upgrades (not a conffile); each upgrade warns about settings in it that the new
+release no longer knows (`sudo /usr/libexec/vaultwarden/check-settings` checks by hand). A `DATA_FOLDER` elsewhere needs a
 `ReadWritePaths=` drop-in; see `/usr/share/doc/vaultwarden/README.Debian`. Purge removes the
 settings and the site, never the vault data.
 

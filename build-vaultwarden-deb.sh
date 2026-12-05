@@ -18,8 +18,9 @@
 # recorded yet stops the build until you review it and re-run with --accept-upstream, and a
 # recorded release whose digests changed upstream (re-tagged) is refused outright.
 # The container recipes at the image's commit (docker/Dockerfile.debian, start.sh,
-# healthcheck.sh) are compared with upstream-reviewed/ in the same way: this kit's systemd
-# unit re-implements how the container starts the server.
+# healthcheck.sh) and the list of settings (.env.template) are compared with
+# upstream-reviewed/ in the same way: this kit's systemd unit re-implements how the container
+# starts the server, and the review shows added, renamed or retired settings.
 #
 # Checks before anything is packaged: the version label, the CPU type, that the binary links
 # only the libraries the package depends on and needs no newer glibc than this machine's, and
@@ -191,12 +192,12 @@ echo "upstream commit $COMMIT, image created $CREATED"
 
 # container recipes at that commit
 SRC=$WS/src/recipes-$VERSION
-if [ ! -f "$SRC/.complete" ]; then
+if [ ! -f "$SRC/.complete-2" ]; then   # -2: since .env.template is part of the recipes
   rm -rf "$SRC"; mkdir -p "$SRC/docker"
-  for f in docker/Dockerfile.debian docker/start.sh docker/healthcheck.sh LICENSE.txt; do
+  for f in docker/Dockerfile.debian docker/start.sh docker/healthcheck.sh .env.template LICENSE.txt; do
     "${CURL[@]}" -o "$SRC/$f" "https://raw.githubusercontent.com/$GH_REPO/$COMMIT/$f" || die "cannot download $f at $COMMIT"
   done
-  touch "$SRC/.complete"
+  touch "$SRC/.complete-2"
 fi
 if [ "$ACCEPT" = 1 ]; then
   bash "$KIT/lib/drift.sh" snapshot "$SRC" "$REVIEWED"
@@ -335,6 +336,10 @@ install -m 0755 "$BIN" "$ST/usr/bin/vaultwarden"
 cp -a "$IMG/web-vault" "$ST/usr/share/vaultwarden/web-vault"
 install -m 0644 "$P/vaultwarden.env" "$ST/usr/share/vaultwarden/vaultwarden.env"
 install -m 0644 "$P/nginx.env" "$ST/usr/share/vaultwarden/nginx.env"
+# upstream's list of settings for this release (check-settings compares vaultwarden.env with it)
+install -m 0644 "$SRC/.env.template" "$ST/usr/share/vaultwarden/env.template"
+install -d -m 0755 "$ST/usr/libexec/vaultwarden"
+install -m 0755 "$P/check-settings" "$ST/usr/libexec/vaultwarden/check-settings"
 install -m 0644 "$P/nginx-site.conf.in" "$ST/usr/share/vaultwarden/nginx-site.conf.in"
 install -d -m 0755 "$ST/usr/sbin"
 install -m 0755 "$P/vaultwarden-nginx" "$ST/usr/sbin/vaultwarden-nginx"
@@ -349,6 +354,11 @@ install -m 0755 "$P/DEBIAN/postinst" "$P/DEBIAN/prerm" "$P/DEBIAN/postrm" "$ST/D
 find "$ST" -type d -exec chmod 0755 {} +
 find "$ST/usr/share" -type f -exec chmod 0644 {} +
 bash -n "$ST/usr/sbin/vaultwarden-nginx" || die "vaultwarden-nginx has a syntax error"
+nkeys=$(grep -cE '^#?[[:space:]]*[A-Z][A-Z0-9_]+=' "$ST/usr/share/vaultwarden/env.template")
+[ "$nkeys" -ge 50 ] || die ".env.template lists only $nkeys settings; upstream's format changed? (check-settings depends on it)"
+for k in DOMAIN SIGNUPS_ALLOWED INVITATIONS_ALLOWED ADMIN_TOKEN DATA_FOLDER ROCKET_PORT; do
+  grep -qE "^#?[[:space:]]*$k=" "$ST/usr/share/vaultwarden/env.template" || die ".env.template no longer lists $k"
+done
 # manual pages (before the size and md5sums below)
 # help2man runs --help/--version of the staged programs (on this build machine only).
 install -d -m 0755 "$ST/usr/share/man/man1" "$ST/usr/share/man/man8"

@@ -53,6 +53,12 @@ Sandbox
   MySQL/MariaDB or PostgreSQL over a Unix socket also work (AF_UNIX is allowed); add an
   After= on the database unit in the same drop-in.
 
+Settings this release does not know
+  Vaultwarden silently ignores unknown settings (renamed or retired upstream, or misspelt).
+  Every upgrade compares vaultwarden.env with upstream's list for the installed release
+  (/usr/share/vaultwarden/env.template) and warns in apt's output; to check by hand:
+    sudo /usr/libexec/vaultwarden/check-settings
+
 Sandbox notes
   The start timeout is 15 minutes so that database migrations after an upgrade are not cut
   short. The unit is Type=simple: the official binary does not send sd_notify.

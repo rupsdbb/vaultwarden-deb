@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# List settings in /etc/vaultwarden/vaultwarden.env that this Vaultwarden release does not
+# know (renamed or retired upstream, or misspelt): Vaultwarden ignores them silently.
+# Compared with upstream's .env.template of the installed release
+# (/usr/share/vaultwarden/env.template). Run as root; the package runs it on every upgrade.
+#
+#   /usr/libexec/vaultwarden/check-settings [--quiet]
+#
+# Exit status: 0 all known, 1 unknown settings found, 2 cannot check.
+ENV=/etc/vaultwarden/vaultwarden.env
+TEMPLATE=/usr/share/vaultwarden/env.template
+[ -r "$TEMPLATE" ] || { echo "check-settings: $TEMPLATE missing" >&2; exit 2; }
+[ -r "$ENV" ] || { echo "check-settings: cannot read $ENV (run as root)" >&2; exit 2; }
+known=$(sed -n 's/^#\{0,1\}[[:space:]]*\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$TEMPLATE" | sort -u)
+unknown=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=.*/\2/p' "$ENV" | sort -u |
+    while read -r k; do printf '%s\n' "$known" | grep -qx "$k" || printf '%s\n' "$k"; done)
+if [ -z "$unknown" ]; then
+    [ "${1:-}" = --quiet ] || echo "check-settings: every setting in $ENV is known to this release"
+    exit 0
+fi
+version=$(/usr/bin/vaultwarden --version 2>/dev/null | head -n 1)
+echo "vaultwarden: $ENV has settings that ${version:-this release} does not know; they are ignored:" >&2
+printf '%s\n' "$unknown" | sed 's/^/  /' >&2
+echo "  (renamed or retired upstream, or misspelt: see $TEMPLATE and the release notes)" >&2
+exit 1

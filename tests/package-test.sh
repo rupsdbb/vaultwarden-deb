@@ -68,6 +68,16 @@ sudo apt-get install -y --allow-downgrades "$DEB" >/dev/null 2>&1
 t "downgrade back to the package under test" bash -c "[ \"\$(dpkg-query -W -f='\${Version}' vaultwarden)\" = '$(dpkg-deb -f "$DEB" Version)' ]"
 sudo sed -i '/test-marker/d' $ENV
 
+CS=/usr/libexec/vaultwarden/check-settings
+t "check-settings: a fresh settings file is fully known" sudo $CS
+t "upstream's settings list shipped" bash -c "grep -q '^# *SIGNUPS_ALLOWED=' /usr/share/vaultwarden/env.template"
+echo "NOT_A_VAULTWARDEN_SETTING=1" | sudo tee -a $ENV >/dev/null
+t "check-settings names an unknown setting (exit 1)" bash -c "sudo $CS > '$T/cs.log' 2>&1; [ \$? = 1 ] && grep -q '^  NOT_A_VAULTWARDEN_SETTING$' '$T/cs.log'"
+sudo apt-get install -y --reinstall "$DEB" > "$T/cs-upgrade.log" 2>&1
+t "apt upgrade output warns about it" grep -q 'NOT_A_VAULTWARDEN_SETTING' "$T/cs-upgrade.log"
+t "and the upgrade still succeeds" bash -c "dpkg-query -W -f='\${Status}' vaultwarden | grep -q 'install ok installed'"
+sudo sed -i '/^NOT_A_VAULTWARDEN_SETTING=/d' $ENV
+
 section "3. Disabled stays disabled"
 sudo systemctl disable --now vaultwarden >/dev/null 2>&1
 sudo apt-get install -y --reinstall "$DEB" >/dev/null 2>&1
