@@ -118,6 +118,7 @@ sudo sed -i 's/^MAX_BODY=.*/MAX_BODY=525M/' $NG
 sudo apt-get install -y --reinstall "$DEB" >/dev/null 2>&1
 t "reinstall keeps the site enabled and working" "${c[@]}" https://vw.test:8443/alive
 t "status reports enabled" bash -c "sudo vaultwarden-nginx status | grep -q '^enabled'"
+t "without sudo: says to run as root, not that a file is missing" bash -c "! /usr/sbin/vaultwarden-nginx status > '$T/nonroot.log' 2>&1 && grep -q 'run as root: sudo vaultwarden-nginx status' '$T/nonroot.log' && ! grep -q missing '$T/nonroot.log'"
 sudo vaultwarden-nginx disable >/dev/null 2>&1
 # (nginx's reload is asynchronous: the old workers answer for a moment)
 t "disable removes the link and the site stops answering" bash -c "! test -e /etc/nginx/sites-enabled/vaultwarden && for i in \$(seq 10); do curl -fsS -k -m 3 --resolve vw.test:8443:127.0.0.1 https://vw.test:8443/alive >/dev/null 2>&1 || exit 0; sleep 1; done; exit 1"

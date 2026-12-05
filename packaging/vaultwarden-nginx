@@ -51,7 +51,13 @@ nginx_reload() {
     else say "nginx is not running: the site takes effect when it starts"; fi
 }
 
+need_root() {  # the settings and keys in /etc/vaultwarden are readable by root only
+    [ "$(id -u)" = 0 ] || die "run as root: sudo vaultwarden-nginx ${CMD:-$1}"
+}
+
 load() {
+    [ -r "$(dirname "$SETTINGS")" ] && [ -x "$(dirname "$SETTINGS")" ] \
+        || die "cannot read $(dirname "$SETTINGS") (root only): run with sudo"
     [ -f "$SETTINGS" ] || die "$SETTINGS is missing (reinstall the package, or copy /usr/share/vaultwarden/nginx.env)"
     SERVER_NAME=$(get "$SETTINGS" SERVER_NAME)
     if [ -z "$SERVER_NAME" ]; then
@@ -126,7 +132,7 @@ render() {
 }
 
 enable() {
-    [ "$(id -u)" = 0 ] || die "run as root"
+    need_root
     [ -d /etc/nginx/sites-available ] && command -v nginx >/dev/null || die "nginx is not installed (apt install nginx)"
     load; check_cert
     if [ -e "$SITE" ] && ! ours; then
@@ -152,7 +158,7 @@ $out"
 }
 
 disable() {
-    [ "$(id -u)" = 0 ] || die "run as root"
+    need_root
     if [ -L "$LINK" ]; then
         ours || die "$SITE was not written by vaultwarden-nginx; leaving $LINK alone"
         rm -f "$LINK"
@@ -209,7 +215,7 @@ restore_prev() {
 }
 
 setup_tls() {
-    [ "$(id -u)" = 0 ] || die "run as root"
+    need_root
     local ca='' cakey='' name='' force=0 timer=0
     while [ $# -gt 0 ]; do
         case $1 in
@@ -272,7 +278,7 @@ setup_tls() {
 }
 
 renew() {
-    [ "$(id -u)" = 0 ] || die "run as root"
+    need_root
     local force=0; [ "${1:-}" = --force ] && force=1
     [ -f "$RENEW_CONF" ] || { say "no certificate issued by setup-tls: nothing to renew"; return 0; }
     local ca cakey name before
@@ -294,6 +300,7 @@ renew() {
 }
 
 status() {
+    need_root
     if [ -L "$LINK" ] && ours; then echo "enabled: $LINK -> $SITE"
     elif [ -e "$SITE" ] && ! ours; then echo "not managed: $SITE was not written by vaultwarden-nginx"
     else echo "not enabled"; fi
@@ -313,6 +320,7 @@ status() {
     fi
 }
 
+CMD=${1:-}
 case ${1:-} in
     enable) enable ;;
     disable) disable ;;
