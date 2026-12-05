@@ -1,0 +1,32 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: vaultwarden
+Source: https://github.com/dani-garcia/vaultwarden
+Comment: Binary and web vault taken unchanged from the official container image
+ @IMAGE_REF@:@VW_VERSION@ (index @INDEX@,
+ manifest @MANIFEST@), built from upstream commit @VW_REVISION@.
+ The web vault is bw_web_builds (https://github.com/dani-garcia/bw_web_builds), a build of
+ Bitwarden's web client (https://github.com/bitwarden/clients).
+
+Files: usr/bin/vaultwarden
+Copyright: Daniel García and the Vaultwarden contributors
+License: AGPL-3.0-only
+
+Files: usr/share/vaultwarden/web-vault/*
+Copyright: Bitwarden Inc.; Daniel García and the bw_web_builds contributors
+License: GPL-3.0-only
+
+Files: usr/lib/systemd/* usr/sbin/vaultwarden-nginx usr/share/vaultwarden/vaultwarden.env
+ usr/share/vaultwarden/nginx.env usr/share/vaultwarden/nginx-site.conf.in usr/share/doc/vaultwarden/*
+Copyright: @COPYRIGHT_YEARS@ @MAINTAINER@
+License: GPL-3.0-or-later
+
+License: AGPL-3.0-only
+ On Debian systems the GNU Affero General Public License is not in /usr/share/common-licenses;
+ see https://www.gnu.org/licenses/agpl-3.0.txt. Corresponding source:
+ https://github.com/dani-garcia/vaultwarden/tree/@VW_REVISION@
+
+License: GPL-3.0-only
+ See /usr/share/common-licenses/GPL-3.
+
+License: GPL-3.0-or-later
+ See /usr/share/common-licenses/GPL-3.

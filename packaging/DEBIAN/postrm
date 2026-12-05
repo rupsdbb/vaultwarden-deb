@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null || true
+fi
+case "$1" in
+    remove)
+        deb-systemd-helper mask vaultwarden.service >/dev/null || true
+        deb-systemd-helper mask vaultwarden-tls-renew.timer >/dev/null || true ;;
+    purge)
+        deb-systemd-helper purge vaultwarden.service >/dev/null || true
+        deb-systemd-helper unmask vaultwarden.service >/dev/null || true
+        deb-systemd-helper purge vaultwarden-tls-renew.timer >/dev/null || true
+        deb-systemd-helper unmask vaultwarden-tls-renew.timer >/dev/null || true
+        # setup-tls --timer enables it with systemctl (deb-systemd-helper only works under dpkg).
+        rm -f /etc/systemd/system/timers.target.wants/vaultwarden-tls-renew.timer
+        # Certificates made by vaultwarden-nginx setup-tls (never ones you put there yourself).
+        if [ -f /etc/vaultwarden/tls/.issued-by-vaultwarden-nginx ]; then
+            rm -f /etc/vaultwarden/tls/fullchain.pem /etc/vaultwarden/tls/privkey.pem \
+                /etc/vaultwarden/tls/renew.env /etc/vaultwarden/tls/.issued-by-vaultwarden-nginx \
+                /etc/vaultwarden/tls/.prev-cert /etc/vaultwarden/tls/.prev-key
+            rmdir /etc/vaultwarden/tls 2>/dev/null || true
+        fi
+        # Settings go on purge. The vault itself (/var/lib/vaultwarden, or DATA_FOLDER) and the
+        # vaultwarden user are never removed: delete them yourself if you mean to.
+        rm -f /etc/vaultwarden/vaultwarden.env /etc/vaultwarden/nginx.env
+        # The nginx site, only if this package's tool wrote it.
+        if [ -f /etc/nginx/sites-available/vaultwarden ] &&
+            head -n 1 /etc/nginx/sites-available/vaultwarden | grep -qF '# Written by vaultwarden-nginx (vaultwarden package)'; then
+            if [ -L /etc/nginx/sites-enabled/vaultwarden ]; then
+                rm -f /etc/nginx/sites-enabled/vaultwarden
+                if nginx -t >/dev/null 2>&1; then
+                    invoke-rc.d nginx reload || true
+                fi
+            fi
+            rm -f /etc/nginx/sites-available/vaultwarden
+        fi
+        rmdir /etc/vaultwarden 2>/dev/null || true
+        if [ -d /var/lib/vaultwarden ]; then
+            echo "vaultwarden: /var/lib/vaultwarden (vault data) was kept" >&2
+        fi ;;
+esac
+exit 0

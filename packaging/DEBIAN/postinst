@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+
+if [ "$1" = configure ]; then
+    if ! getent passwd vaultwarden >/dev/null 2>&1; then
+        adduser --system --group --home /var/lib/vaultwarden --no-create-home \
+            --disabled-login --disabled-password vaultwarden >/dev/null
+    fi
+    install -d -o vaultwarden -g vaultwarden -m 0700 /var/lib/vaultwarden
+    # The settings file is the administrator's: written once, never
+    # replaced; dpkg does not track it, so upgrades never prompt about it.
+    install -d -o root -g vaultwarden -m 0750 /etc/vaultwarden
+    if [ ! -e /etc/vaultwarden/vaultwarden.env ]; then
+        install -o root -g vaultwarden -m 0640 /usr/share/vaultwarden/vaultwarden.env \
+            /etc/vaultwarden/vaultwarden.env
+    fi
+    # Settings of the nginx site (vaultwarden-nginx): same rule, written once.
+    if [ ! -e /etc/vaultwarden/nginx.env ]; then
+        install -o root -g root -m 0644 /usr/share/vaultwarden/nginx.env /etc/vaultwarden/nginx.env
+    fi
+    # An enabled site gets the new template; a failure only warns.
+    vaultwarden-nginx refresh || true
+fi
+
+if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null || true
+    fi
+    # Enabled on first installation only; an administrator's disable is kept.
+    if deb-systemd-helper debian-installed vaultwarden.service; then
+        deb-systemd-helper update-state vaultwarden.service >/dev/null || true
+    else
+        deb-systemd-helper enable vaultwarden.service >/dev/null || true
+    fi
+    if [ -d /run/systemd/system ] && deb-systemd-helper --quiet is-enabled vaultwarden.service; then
+        deb-systemd-invoke restart vaultwarden.service >/dev/null || true
+    fi
+fi
+exit 0

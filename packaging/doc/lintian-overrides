@@ -1,0 +1,11 @@
+# The server binary and the web vault are upstream's release build, shipped unchanged
+# (see /usr/share/doc/vaultwarden/copyright); the overrides are limited to those paths.
+vaultwarden: unstripped-binary-or-object [usr/bin/vaultwarden]
+vaultwarden: hardening-no-fortify-functions [usr/bin/vaultwarden]
+vaultwarden: embedded-library *[usr/bin/vaultwarden]
+vaultwarden: embedded-javascript-library *[usr/share/vaultwarden/web-vault/*]
+vaultwarden: source-is-missing *[usr/share/vaultwarden/web-vault/*]
+vaultwarden: package-contains-documentation-outside-usr-share-doc *[usr/share/vaultwarden/web-vault/*]
+vaultwarden: privacy-breach-generic *[usr/share/vaultwarden/web-vault/*]
+# Private package, not uploaded to Debian; there is no ITP bug.
+vaultwarden: initial-upload-closes-no-bugs

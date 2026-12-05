@@ -1,0 +1,17 @@
+vaultwarden (1.37.5-7) trixie; urgency=medium
+
+  This package now includes an nginx HTTPS site, disabled until you set it up:
+  `vaultwarden-nginx setup-tls --ca rootCA.pem --ca-key rootCA-key.pem` issues a
+  certificate from your own CA (e.g. mkcert's) and enables it; or put your own
+  certificate in /etc/vaultwarden/nginx.env and run `vaultwarden-nginx enable`.
+  See /usr/share/doc/vaultwarden/README.Debian.
+
+  New installations get INVITATIONS_ALLOWED=false in vaultwarden.env. An
+  existing vaultwarden.env is never changed by upgrades: add the line yourself
+  if you want organisation owners unable to invite new addresses.
+
+  The service waits up to 15 minutes to start (database migrations), starts
+  after MySQL/MariaDB or PostgreSQL when those are used, and its sandbox is
+  tighter (private IPC, no access to other processes, no root privileges).
+
+ -- @MAINTAINER@  Sat, 05 Dec 2026 22:30:00 +0530

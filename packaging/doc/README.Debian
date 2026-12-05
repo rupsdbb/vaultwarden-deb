@@ -1,0 +1,62 @@
+vaultwarden for Debian (vaultwarden-deb)
+========================================
+
+Files
+  /usr/bin/vaultwarden                      server (also: `vaultwarden hash` for ADMIN_TOKEN)
+  /usr/share/vaultwarden/web-vault          web vault
+  /etc/vaultwarden/vaultwarden.env          settings (0640 root:vaultwarden; yours, never
+                                            replaced by upgrades; removed on purge)
+  /var/lib/vaultwarden                      default DATA_FOLDER (kept on purge)
+  /etc/vaultwarden/nginx.env                nginx site settings (vaultwarden-nginx)
+  /usr/sbin/vaultwarden-nginx               enable/disable/status of the nginx site
+
+The service listens on 127.0.0.1:8000. Bitwarden clients need HTTPS: put a TLS reverse
+proxy in front of it and set DOMAIN in vaultwarden.env.
+
+nginx site (disabled until you enable it)
+  /etc/vaultwarden/nginx.env holds its settings (host name, listen addresses, certificate and
+  key, HSTS, body size); written once on first installation, never changed by upgrades.
+    1. put the certificate (with chain) and key at TLS_CERT / TLS_KEY
+    2. set DOMAIN=https://<name> in vaultwarden.env (or SERVER_NAME in nginx.env),
+       systemctl restart vaultwarden
+    3. vaultwarden-nginx enable
+  enable checks the settings and that the certificate matches the key and the name, writes
+  /etc/nginx/sites-available/vaultwarden, enables it and reloads nginx after nginx -t; on any
+  failure nginx is left as it was. It never overwrites a site file it did not write.
+  The site proxies websockets (live sync), sends X-Real-IP (Vaultwarden logs and rate-limits
+  by it), allows 525M bodies and sends HSTS for one year (HSTS_MAX_AGE=0 turns it off).
+  Upgrades re-render an enabled site; purge removes it. vaultwarden-nginx disable / status.
+
+Certificate from your own CA (e.g. mkcert's root CA your devices already trust)
+    vaultwarden-nginx setup-tls --ca rootCA.pem --ca-key rootCA-key.pem [--name NAME] [--timer]
+  issues a certificate (397 days) for NAME (default: the host of DOMAIN) signed by that CA
+  into /etc/vaultwarden/tls (key 0600), points nginx.env at it and enables the site.
+  Renewal is manual by default: run `vaultwarden-nginx renew` before it expires (it reissues
+  when fewer than 30 days remain; --force: now). With --timer, the daily
+  vaultwarden-tls-renew.timer does that for you (RENEW_BEFORE in
+  /etc/vaultwarden/tls/renew.env); `systemctl disable --now vaultwarden-tls-renew.timer`
+  turns it off again. The CA files are only read, never
+  copied; renewal needs the CA key to stay where it was (status warns if it is not readable;
+  run setup-tls again with its new place). setup-tls never replaces a certificate you put in
+  place yourself (--force to switch). Purge removes the issued certificate, not the CA.
+
+Sandbox
+  The unit makes the whole filesystem read-only except /var/lib/vaultwarden. A DATA_FOLDER
+  elsewhere needs a drop-in, e.g. /etc/systemd/system/vaultwarden.service.d/data.conf:
+
+    [Unit]
+    RequiresMountsFor=/srv/vaultwarden
+    [Service]
+    ReadWritePaths=/srv/vaultwarden
+
+  then: systemctl daemon-reload && systemctl restart vaultwarden
+  MySQL/MariaDB or PostgreSQL over a Unix socket also work (AF_UNIX is allowed); add an
+  After= on the database unit in the same drop-in.
+
+Sandbox notes
+  The start timeout is 15 minutes so that database migrations after an upgrade are not cut
+  short. The unit is Type=simple: the official binary does not send sd_notify.
+
+Backups
+  The vault is DATA_FOLDER: db.sqlite3 (copy it with `sqlite3 db.sqlite3 ".backup FILE"`,
+  not cp, while the server runs), attachments/, sends/, rsa_key*.pem and config.json.

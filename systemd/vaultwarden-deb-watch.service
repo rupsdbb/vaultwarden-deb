@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds a new Vaultwarden release when one appears (watch-vaultwarden-releases.sh). Never publishes.
+# A systemd *user* unit for the account that builds; see the README ("Watching for new
+# releases"). Edit the path if the kit is not in ~/vaultwarden-deb.
+[Unit]
+Description=Build new Vaultwarden releases as Debian packages (no publishing)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# --min-age 72: a new release is built only once it is 3 days old, so that a quick
+# follow-up fix release can replace a bad one first.
+ExecStart=%h/vaultwarden-deb/watch-vaultwarden-releases.sh --min-age 72
+# A build takes a few minutes (downloading the image is most of it).
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle

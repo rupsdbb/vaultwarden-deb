@@ -1,0 +1,23 @@
+Package: vaultwarden
+Version: @DEB_VERSION@
+Section: web
+Priority: optional
+Architecture: @DEB_ARCH@
+Installed-Size: @INSTALLED_SIZE@
+Depends: adduser, ca-certificates, libc6 (>= 2.39), libgcc-s1, libssl3t64, libmariadb3, libpq5
+Recommends: sqlite3, nginx, openssl
+Maintainer: @MAINTAINER@
+Homepage: https://github.com/dani-garcia/vaultwarden
+Description: Bitwarden-compatible password manager server (Vaultwarden)
+ Vaultwarden @VW_VERSION@, an unofficial Bitwarden-compatible server written in Rust,
+ with the bw_web_builds web vault @WEB_VERSION@, taken unchanged from the official
+ container image @IMAGE_REF@:
+  linux/@DEB_ARCH@ manifest
+  @MANIFEST@
+  upstream commit
+  @VW_REVISION@
+ .
+ Runs as the vaultwarden system user in a hardened systemd unit, listening on
+ 127.0.0.1:8000 by default; settings in /etc/vaultwarden/vaultwarden.env.
+ Includes an nginx HTTPS site (websockets, HSTS), disabled until set up with
+ vaultwarden-nginx.

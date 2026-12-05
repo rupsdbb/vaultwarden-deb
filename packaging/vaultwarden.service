@@ -1,0 +1,74 @@
+[Unit]
+Description=Vaultwarden (Bitwarden-compatible password manager server)
+Documentation=https://github.com/dani-garcia/vaultwarden/wiki
+After=network.target
+# Only ordering: with MySQL/MariaDB or PostgreSQL (DATABASE_URL) the database starts first.
+After=mariadb.service mysql.service postgresql.service
+# A persistent failure stops after 10 attempts in 10 minutes and shows as failed. Once fixed:
+# systemctl reset-failed vaultwarden && systemctl start vaultwarden
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+# Not Type=notify: the official binary does not send sd_notify (tested; it would time out).
+Type=simple
+User=vaultwarden
+Group=vaultwarden
+# Package defaults; /etc/vaultwarden/vaultwarden.env overrides any of them.
+Environment=DATA_FOLDER=/var/lib/vaultwarden
+Environment=WEB_VAULT_FOLDER=/usr/share/vaultwarden/web-vault
+Environment=ROCKET_ADDRESS=127.0.0.1
+Environment=ROCKET_PORT=8000
+EnvironmentFile=-/etc/vaultwarden/vaultwarden.env
+WorkingDirectory=/var/lib/vaultwarden
+ExecStart=/usr/bin/vaultwarden
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+# Database migrations after an upgrade can take a while on large vaults or slow disks.
+TimeoutStartSec=15min
+UMask=0077
+
+# Sandbox. Read-only filesystem except the default data folder. A DATA_FOLDER elsewhere needs
+# a drop-in (see /usr/share/doc/vaultwarden/README.Debian):
+#   /etc/systemd/system/vaultwarden.service.d/data.conf
+#     [Unit]
+#     RequiresMountsFor=/srv/vaultwarden
+#     [Service]
+#     ReadWritePaths=/srv/vaultwarden
+StateDirectory=vaultwarden
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=noaccess
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+PrivateIPC=yes
+SecureBits=noroot noroot-locked
+# Not RestrictFileSystems=: without BPF LSM in the kernel it stops the service from starting
+# (status 244/BPF, seen on Debian 13's kernel), not just ignored.
+# Netlink: network interface lookups (getifaddrs).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
