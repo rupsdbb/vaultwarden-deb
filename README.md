@@ -8,6 +8,7 @@ by digest, no Docker) into a `.deb` with a hardened systemd unit. The image is b
 Debian trixie, so the binary uses Debian 13's own libraries.
 
 ```sh
+git clone https://github.com/rupsdbb/vaultwarden-deb.git ~/vaultwarden-deb && cd ~/vaultwarden-deb
 cp config.env.example config.env && $EDITOR config.env    # once: set MAINTAINER
 ./build-vaultwarden-deb.sh --check                        # preflight (first run installs build tools)
 ./build-vaultwarden-deb.sh 1.37.5                         # build (this machine's architecture)
@@ -19,12 +20,12 @@ sudo apt update && sudo apt install vaultwarden
 
 | Package | Architecture | Contents |
 |---|---|---|
-| `vaultwarden` | amd64 / arm64 (the build machine's) | `/usr/bin/vaultwarden`; the bw_web_builds web vault in `/usr/share/vaultwarden/web-vault`; `vaultwarden.service` (user `vaultwarden`, 127.0.0.1:8000, hardened); settings in `/etc/vaultwarden/vaultwarden.env`; data in `/var/lib/vaultwarden`; an nginx HTTPS site, disabled until `vaultwarden-nginx enable` |
+| `vaultwarden` | amd64 / arm64 (the build machine's) | `/usr/bin/vaultwarden`; the bw_web_builds web vault in `/usr/share/vaultwarden/web-vault`; `vaultwarden.service` (user `vaultwarden`, 127.0.0.1:8000, hardened); settings in `/etc/vaultwarden/vaultwarden.env`; data in `/var/lib/vaultwarden`; an nginx HTTPS site, disabled until you set it up, and `/usr/sbin/vaultwarden-nginx` (`setup-tls`, `enable`, `renew`, `status`) with an optional renewal timer; man pages; upgrade notes in `NEWS.Debian` |
 
 ## Requirements
 
 - Debian 13 (trixie) on **amd64 or arm64**. Build on each architecture you install on: the
-  smoke test runs the real binary.
+  smoke test runs the real binary. Tested on amd64; arm64 builds have not been tested yet.
 - About 1 GB free for the workspace; a user with working `sudo` (missing tools are installed
   with `apt-get`; publishing writes the repository with `sudo install`).
 - Unprivileged user namespaces (`unshare -rn`, on by default): the smoke test runs the server
@@ -55,7 +56,8 @@ the container starts the server). A recorded release whose digests changed upstr
 depends on (`libssl3t64`, `libmariadb3`, `libpq5`, glibc, libgcc); glibc no newer than this
 machine's; smoke test (libraries resolve, server starts with the package defaults, answers
 `/alive`, reports VERSION in `/api/version`, serves the web vault); Lintian (overrides only for
-the upstream binary and web vault). Nothing downloaded runs outside that test.
+the upstream binary and web vault). Besides the smoke test, the build runs the binary only for
+`--help`/`--version`, to generate its man page.
 
 **Output:** `out/vaultwarden_<version>-<rev>_<arch>.deb` with `.sha256` (written only after
 every check passed; the publish script requires it) and `.buildinfo` (digests, upstream
@@ -89,7 +91,9 @@ git add upstream-reviewed && git commit -m "Accept Vaultwarden 1.38.0"
 ./publish-vaultwarden-deb.sh --prune-pool 2 ~/vaultwarden-deb-build/out/vaultwarden_1.38.0-1_*.deb
 ```
 
-On the arm64 machine: sync the kit (with the committed `upstream-reviewed/`), build, publish.
+On the arm64 machine: `git pull` (it brings the committed `upstream-reviewed/`, so no
+`--accept-upstream` is needed there), build the same version, then publish its `.deb` with its
+`.sha256` on the repository host.
 
 ### Watching for new releases
 
@@ -142,8 +146,9 @@ settings and the site, never the vault data.
 - `tests/watch-test.sh`: the release watcher, offline with stand-ins (no sudo).
 - `tests/publish-test.sh`: the publish script against a throw-away repository (sudo; needs
   `REPO_KEY`).
-- `tests/package-test.sh <deb>`: install, service, sandbox, settings, upgrade, remove and purge.
-  **Test machine only.**
+- `tests/package-test.sh <deb>`: install, service, sandbox, settings, upgrade, data folder
+  drop-in, the nginx site, `setup-tls` and renewal (with a throw-away CA), remove and purge.
+  Needs nginx and openssl. **Test machine only.**
 
 ## Acknowledgements
 
