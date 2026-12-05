@@ -1,4 +1,4 @@
-vaultwarden (1.37.5-7) trixie; urgency=medium
+vaultwarden (1.37.5-1) trixie; urgency=medium
 
   This package now includes an nginx HTTPS site, disabled until you set it up:
   `vaultwarden-nginx setup-tls --ca rootCA.pem --ca-key rootCA-key.pem` issues a
