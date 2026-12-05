@@ -13,7 +13,7 @@ cp config.env.example config.env && $EDITOR config.env    # once: set MAINTAINER
 ./build-vaultwarden-deb.sh --check                        # preflight (first run installs build tools)
 ./build-vaultwarden-deb.sh 1.37.5                         # build (this machine's architecture)
 ./publish-vaultwarden-deb.sh --init --url file:///srv/apt/vaultwarden \
-    ~/vaultwarden-deb-build/out/vaultwarden_*.deb         # first time: creates the repository
+    ~/vaultwarden-deb-build/out/vaultwarden_1.37.5-1_$(dpkg --print-architecture).deb   # creates the repository
 sudo cp /srv/apt/vaultwarden/vaultwarden.sources /etc/apt/sources.list.d/   # this machine as a client
 sudo apt update && sudo apt install vaultwarden
 ```
@@ -25,7 +25,7 @@ sudo apt update && sudo apt install vaultwarden
 ## Requirements
 
 - Debian 13 (trixie) on **amd64 or arm64**. Build on each architecture you install on: the
-  smoke test runs the real binary. Tested on amd64; arm64 builds have not been tested yet.
+  smoke test runs the real binary. Tested on amd64 and on arm64 (Raspberry Pi).
 - About 1 GB free for the workspace; a user with working `sudo` (missing tools are installed
   with `apt-get`; publishing writes the repository with `sudo install`).
 - Unprivileged user namespaces (`unshare -rn`, on by default): the smoke test runs the server
