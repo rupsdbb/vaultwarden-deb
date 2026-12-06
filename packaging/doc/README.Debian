@@ -50,8 +50,8 @@ Sandbox
     ReadWritePaths=/srv/vaultwarden
 
   then: systemctl daemon-reload && systemctl restart vaultwarden
-  MySQL/MariaDB or PostgreSQL over a Unix socket also work (AF_UNIX is allowed); add an
-  After= on the database unit in the same drop-in.
+  MySQL/MariaDB or PostgreSQL over a Unix socket also work (AF_UNIX is allowed); the unit
+  already starts after mariadb, mysql and postgresql when they are installed.
 
 Settings this release does not know
   Vaultwarden silently ignores unknown settings (renamed or retired upstream, or misspelt).
@@ -66,3 +66,22 @@ Sandbox notes
 Backups
   The vault is DATA_FOLDER: db.sqlite3 (copy it with `sqlite3 db.sqlite3 ".backup FILE"`,
   not cp, while the server runs), attachments/, sends/, rsa_key*.pem and config.json.
+
+Deviations from Debian practice (deliberate)
+  1. The settings files (vaultwarden.env, nginx.env) are not dpkg conffiles. The maintainer
+     scripts create them once and never change them afterwards, so upgrades never prompt;
+     purge removes them. Policy allows such files when they are preserved on upgrade and
+     removed on purge, which they are.
+  2. Purge keeps the vault (/var/lib/vaultwarden, or your DATA_FOLDER) and the vaultwarden
+     user, so that removing the package can never delete passwords (for the default
+     /var/lib/vaultwarden it prints a note that the data was kept). Delete them yourself if
+     you mean to.
+  3. The package is not built from a Debian source package (no debian/ directory,
+     dpkg-buildpackage or .dsc): the vaultwarden-deb kit assembles it with dpkg-deb from the
+     official container image. The binary package follows policy for file locations,
+     maintainer scripts and documentation, but it could not be uploaded to Debian as is.
+  4. Lintian overrides: /usr/bin/vaultwarden is upstream's release binary, shipped unchanged
+     (not stripped, built with upstream's flags), and the web vault contains upstream's
+     built JavaScript without its source. Each override is limited to those paths; see
+     /usr/share/lintian/overrides/vaultwarden. The corresponding source is named in
+     /usr/share/doc/vaultwarden/copyright.
