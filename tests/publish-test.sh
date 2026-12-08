@@ -77,6 +77,7 @@ t "InRelease verifies" gpgv --keyring "$K" "$R/dists/trixie/InRelease"
 t "Release.gpg verifies" gpgv --keyring "$K" "$R/dists/trixie/Release.gpg" "$R/dists/trixie/Release"
 t "Release has Acquire-By-Hash" grep -qx 'Acquire-By-Hash: yes' "$R/dists/trixie/Release"
 t "by-hash copy of Packages" bash -c "[ -f '$R/dists/trixie/main/binary-amd64/by-hash/SHA256/'\$(sha256sum '$R/dists/trixie/main/binary-amd64/Packages' | cut -d' ' -f1) ]"
+t "by-hash SHA512 copy of Packages" bash -c "[ -f '$R/dists/trixie/main/binary-amd64/by-hash/SHA512/'\$(sha512sum '$R/dists/trixie/main/binary-amd64/Packages' | cut -d' ' -f1) ]"
 t "arm64 index lists the arm64 package" grep -qx 'Architecture: arm64' "$R/dists/trixie/main/binary-arm64/Packages"
 t "pool files are root-owned 0644" bash -c "[ \"\$(stat -c '%U %a' '$R/pool/main/v/vaultwarden_1.0-1_amd64.deb')\" = 'root 644' ]"
 m=$(apt_read vaultwarden)
@@ -129,6 +130,7 @@ t "and two arm64 versions ($nf)" [ "$nf" = 2 ]
 t "the newest two (1.3-1, 1.2-1)" bash -c "ls '$R/pool/main/v/' | grep -q 'vaultwarden_1.3-1_amd64.deb' && ls '$R/pool/main/v/' | grep -q 'vaultwarden_1.2-1_amd64.deb'"
 t "indexes list only what is in the pool" bash -c "[ \$(grep -c '^Package: vaultwarden$' '$R/dists/trixie/main/binary-amd64/Packages') = 2 ]"
 t "by-hash keeps at most 6 files" bash -c "[ \$(ls '$R/dists/trixie/main/binary-amd64/by-hash/SHA256' | wc -l) -le 6 ]"
+t "by-hash keeps at most 6 SHA512 files" bash -c "[ \$(ls '$R/dists/trixie/main/binary-amd64/by-hash/SHA512' | wc -l) -le 6 ]"
 m=$(apt_read vaultwarden)
 t "apt sees 1.3-1 as the newest" bash -c "echo '$m' | head -1 | grep -q '1.3-1'"
 
