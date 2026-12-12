@@ -20,7 +20,7 @@ nginx site (disabled until you enable it)
     2. set DOMAIN=https://<name> in vaultwarden.env (or SERVER_NAME in nginx.env),
        systemctl restart vaultwarden
     3. vaultwarden-nginx enable
-  enable checks the settings and that the certificate matches the key and the name, writes
+  It checks the settings and that the certificate matches the key and the name, writes
   /etc/nginx/sites-available/vaultwarden, enables it and reloads nginx after nginx -t; on any
   failure nginx is left as it was. It never overwrites a site file it did not write.
   The site proxies websockets (live sync), sends X-Real-IP (Vaultwarden logs and rate-limits
@@ -81,7 +81,7 @@ Deviations from Debian practice (deliberate)
      official container image. The binary package follows policy for file locations,
      maintainer scripts and documentation, but it could not be uploaded to Debian as is.
   4. Lintian overrides: /usr/bin/vaultwarden is upstream's release binary, shipped unchanged
-     (not stripped, built with upstream's flags), and the web vault contains upstream's
-     built JavaScript without its source. Each override is limited to those paths; see
-     /usr/share/lintian/overrides/vaultwarden. The corresponding source is named in
-     /usr/share/doc/vaultwarden/copyright.
+     (not stripped, built with upstream's flags), and the web vault, upstream's built web
+     application, keeps its own licence and notice files. Each override is limited to those
+     paths; see /usr/share/lintian/overrides/vaultwarden. The corresponding source is
+     named in /usr/share/doc/vaultwarden/copyright.

@@ -40,8 +40,8 @@
 # completely, architecture indexed, matching the .sha256 file its passing build wrote) and the
 # new Release file has been signed and verified against apt's keyring for this repository.
 # It also refuses a repository in which the newest version of a package depends on (or
-# recommends) a package of this repository in a version the repository does not have (none
-# do today; it guards packages added to the repository later).
+# recommends) a package of this repository in a version the repository does not have
+# (none do today: kept for packages added later).
 # Only one publish runs at a time per repository. A warning is printed when the signing key
 # (or the subkey that signs) expires within 180 days.
 set -euo pipefail
@@ -78,7 +78,14 @@ while [ $# -gt 0 ]; do
 done
 die() { echo "ERROR: $*" >&2; exit 1; }
 # Install a file into the repository atomically (a client never reads a half-written file).
-put() { sudo install -o root -g root -m 0644 "$1" "$2.new" && sudo mv -f "$2.new" "$2"; }
+put() { sudo install -o root -g root -m 0644 "$1" "$2.new" && stage partial-file && sudo mv -f "$2.new" "$2"; }
+# Test hook (tests/publish-test.sh): VAULTWARDEN_DEB_PUBLISH_STOP_AFTER=<stage> makes the publish
+# stop there, as a crash or power loss would, to check that clients still see a complete
+# repository and that the next publish finishes the job.
+stage() {
+  [ "${VAULTWARDEN_DEB_PUBLISH_STOP_AFTER:-}" = "$1" ] || return 0
+  echo "STOPPED after stage '$1' (VAULTWARDEN_DEB_PUBLISH_STOP_AFTER)" >&2; exit 99
+}
 [[ $PRUNE_POOL =~ ^[0-9]+$ ]] && { [ "$PRUNE_POOL" = 0 ] || [ "$PRUNE_POOL" -ge 2 ]; } \
   || die "--prune-pool takes a number of at least 2 (the previous version must stay for rollbacks)"
 REPO=$(realpath -m "$REPO")
@@ -132,7 +139,17 @@ if [ "$INIT" = 1 ]; then
     gpg --batch --show-keys --with-colons "$APT_KEYRING" 2>/dev/null | grep -q "^fpr:.*:$KEY_ID:" \
       || die "$APT_KEYRING already exists and does not contain $KEY_ID; it may be another repository's key.
   Choose a different file with --keyring, or remove it yourself if it is stale."
-    echo "apt keyring: $APT_KEYRING already trusts $KEY_ID"
+    if cmp -s "$WORK/keyring.gpg" "$APT_KEYRING"; then
+      echo "apt keyring: $APT_KEYRING already trusts $KEY_ID"
+    elif [ "$(gpg --batch --show-keys --with-colons "$APT_KEYRING" 2>/dev/null | grep -c '^pub:')" = 1 ]; then
+      # Same key, changed since it was installed (an extended expiry, new subkey or user ID):
+      # apt judges expiry by this copy, so it must be the current one.
+      sudo install -m 0644 "$WORK/keyring.gpg" "$APT_KEYRING.new" && sudo mv -f "$APT_KEYRING.new" "$APT_KEYRING"
+      echo "apt keyring: refreshed $APT_KEYRING (the key $KEY_ID changed, e.g. a new expiry date);"
+      echo "  give clients the new copy too (README: \"Signing key\")"
+    else
+      echo "WARNING: $APT_KEYRING holds $KEY_ID among other keys and differs from the current key; not changed" >&2
+    fi
   else
     sudo install -D -m 0644 "$WORK/keyring.gpg" "$APT_KEYRING"
     echo "apt keyring: installed $APT_KEYRING"
@@ -190,8 +207,8 @@ for deb in "${DEBS[@]}"; do
     echo "warning: $deb has no .sha256 file: publishing it unchecked (--unchecked)" >&2
   else
     die "$deb has no $(basename "$deb").sha256 next to it. build-vaultwarden-deb.sh writes that file
-  only after its checks passed (smoke test, Lintian unless --no-lintian), so this package has
-  not passed them (out/.incoming holds the packages of failed builds) or was copied without
+  only after its checks passed (smoke test, Lintian unless --no-lintian), so this package
+  has not passed them (out/.incoming holds the packages of failed builds) or was copied without
   it: copy the .sha256 along, or pass --unchecked to publish it anyway."
   fi
   name=${pkg}_${ver#*:}_$arch.deb
@@ -288,21 +305,40 @@ bad = False
 for name, versions in sorted(pkgs.items()):
     top = newest(versions)
     for field in ("Depends", "Recommends"):
-        need = {}
+        # Plain clauses on the same package ("foo (>= 1), foo (<< 2)") must be met by one
+        # version together, so they are collected per package and checked at the end.
+        plain = {}
         for clause in top.get(field, "").split(","):
-            if "|" in clause:
+            # "a | b": either alternative is enough. An alternative from outside this
+            # repository (e.g. Debian's) cannot be judged here, so it counts as available.
+            alts = []
+            for alt in clause.split("|"):
+                m = re.fullmatch(r"\s*([a-z0-9.+-]+)(?::\S+)?\s*(?:\((\S+)\s+(\S+)\))?\s*", alt)
+                if not m or m.group(1) == name:
+                    alts = None; break
+                alts.append(m.groups())
+            if not alts or any(dep not in pkgs for dep, _, _ in alts):
                 continue
-            m = re.fullmatch(r"\s*([a-z0-9.+-]+)(?::\S+)?\s*(?:\((\S+)\s+(\S+)\))?\s*", clause)
-            if m and m.group(1) in pkgs and m.group(1) != name:
-                need.setdefault(m.group(1), []).append((m.group(2), m.group(3)))
-        for dep, cons in sorted(need.items()):
-            if not any(all(op is None or dpkg(p["Version"], OPS[op], v) for op, v in cons) for p in pkgs[dep]):
-                bad = True
-                want = ", ".join(f"{op} {v}" for op, v in cons if op)
-                have = ", ".join(sorted(p["Version"] for p in pkgs[dep]))
-                print(f"ERROR: {sys.argv[2]}: {name} {top['Version']} {field.lower()} {dep} ({want}), "
-                      f"but this repository would only have {have}. Publish the matching {dep} "
-                      f"too (or keep it: a larger --prune-pool).", file=sys.stderr)
+            if len(alts) == 1:
+                plain.setdefault(alts[0][0], []).append(alts[0][1:])
+                continue
+            if any(any(op is None or dpkg(p["Version"], OPS[op], v) for p in pkgs[dep]) for dep, op, v in alts):
+                continue
+            bad = True
+            want = " | ".join(f"{dep}" + (f" ({op} {v})" if op else "") for dep, op, v in alts)
+            have = "; ".join(f"{dep} " + ", ".join(sorted(p["Version"] for p in pkgs[dep])) for dep, _, _ in alts)
+            print(f"ERROR: {sys.argv[2]}: {name} {top['Version']} {field.lower()} {want}, "
+                  f"but this repository would only have {have}. Publish a matching package "
+                  f"too (or keep it: a larger --prune-pool).", file=sys.stderr)
+        for dep, cons in sorted(plain.items()):
+            if any(all(op is None or dpkg(p["Version"], OPS[op], v) for op, v in cons) for p in pkgs[dep]):
+                continue
+            bad = True
+            want = ", ".join(f"{dep}" + (f" ({op} {v})" if op else "") for op, v in cons)
+            have = ", ".join(sorted(p["Version"] for p in pkgs[dep]))
+            print(f"ERROR: {sys.argv[2]}: {name} {top['Version']} {field.lower()} {want}, "
+                  f"but no version of {dep} this repository would have ({have}) satisfies all of it. "
+                  f"Publish a matching package too (or keep it: a larger --prune-pool).", file=sys.stderr)
 sys.exit(1 if bad else 0)
 PYEOF
 done
@@ -332,24 +368,28 @@ for entry in "${ADD[@]}"; do
   put "$deb" "$REPO/$pooldir/$name"
   cmp -s "$deb" "$REPO/$pooldir/$name" || die "copy of $name into the pool failed"
 done
-# Indexes first, each also under by-hash/SHA256/<sum> and by-hash/SHA512/<sum> (Acquire-By-Hash;
-# Release lists both and apt asks for the strongest, SHA512): a client that already
+stage pool
+# Indexes first, each also under by-hash/SHA256 and SHA512/<sum> (Acquire-By-Hash): a client that already
 # fetched the old InRelease keeps finding the old indexes by hash, one that fetches the new
 # InRelease finds the new ones, so nobody sees a mix while files are being replaced.
 for arch in $ARCHES; do
   dst=$REPO/dists/$DIST/$COMPONENT/binary-$arch
+  # apt asks for the strongest hash the Release file lists (SHA512), so both are published:
+  # with SHA256 alone apt found nothing by hash and silently fell back to the plain names.
   for h in SHA256 SHA512; do
     sudo install -d -o root -g root -m 0755 "$dst/by-hash/$h"
     for f in Packages Packages.gz; do
-      sum=$("$(echo "$h" | tr A-Z a-z)sum" "$D/$COMPONENT/binary-$arch/$f" | cut -d' ' -f1)
+      sum=$("$(tr 'A-Z' 'a-z' <<<"$h")sum" "$D/$COMPONENT/binary-$arch/$f" | cut -d' ' -f1)
       put "$D/$COMPONENT/binary-$arch/$f" "$dst/by-hash/$h/$sum"
     done
   done
+  stage by-hash
   for f in Packages Packages.gz; do put "$D/$COMPONENT/binary-$arch/$f" "$dst/$f"; done
 done
+stage indexes
 # The signed Release files last: from this moment clients see the new state.
 # InRelease (what apt reads first) goes last of the three.
-for f in Release Release.gpg InRelease; do put "$D/$f" "$REPO/dists/$DIST/$f"; done
+for f in Release Release.gpg InRelease; do put "$D/$f" "$REPO/dists/$DIST/$f"; stage "$f"; done
 
 # Client files from --init: only now, so a failed run leaves the old ones in place.
 if [ "$INIT" = 1 ]; then
@@ -359,13 +399,17 @@ fi
 
 # Pruned packages go only now that no published index refers to them.
 for f in "${REMOVE[@]}"; do sudo rm -f "$REPO/$f"; done
+stage "done"
 
 # Keep the by-hash files of the newest few index generations (old clients may still need them).
-for arch in $ARCHES; do for h in SHA256 SHA512; do
-  bh=$REPO/dists/$DIST/$COMPONENT/binary-$arch/by-hash/$h
-  find "$bh" -maxdepth 1 -type f -printf '%T@ %p\n' | sort -rn | tail -n +7 | cut -d' ' -f2- \
-    | while read -r old; do sudo find "$old" -maxdepth 0 -type f -delete; done
-done; done
+for arch in $ARCHES; do
+  for h in SHA256 SHA512; do
+    bh=$REPO/dists/$DIST/$COMPONENT/binary-$arch/by-hash/$h
+    [ -d "$bh" ] || continue
+    find "$bh" -maxdepth 1 -type f -printf '%T@ %p\n' | sort -rn | tail -n +7 | cut -d' ' -f2- \
+      | while read -r old; do sudo find "$old" -maxdepth 0 -type f -delete; done
+  done
+done
 echo "Published $REPO ($DIST/$COMPONENT), signed by $KEY_ID."
 if [ "$INIT" = 1 ]; then
   if [[ $URL == file://* ]]; then

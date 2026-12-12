@@ -41,7 +41,8 @@
 #
 # Debian revision: 1 for a new upstream version; the previous revision again if nothing that
 # goes into the package changed; previous+1 if the same version is rebuilt with different
-# inputs (packaging or kit). Builds are reproducible (timestamps from the changelog entry).
+# inputs (packaging or kit). Builds are reproducible: every timestamp comes from the changelog entry,
+# which is dated SOURCE_DATE_EPOCH when that is set (else now), after the entry before it.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -54,6 +55,8 @@ for arg in "$@"; do case $arg in -h|--help) usage ;; esac; done
 . "$KIT/config.env"
 case "${MAINTAINER:-}" in
   ""|*@example.org*) echo "set MAINTAINER in $KIT/config.env (it goes into the package)" >&2; exit 2 ;;
+  *[!\ ]\ \<*@*\>) ;;
+  *) echo "MAINTAINER in $KIT/config.env must look like \"Name <address>\", not \"$MAINTAINER\"" >&2; exit 2 ;;
 esac
 
 VERSION=""; REVISION=""; MESSAGES=(); LINTIAN=1; CLEAN=0; CHECK_ONLY=0; ACCEPT=0; PRUNE=0
@@ -114,9 +117,15 @@ if [ -z "${VAULTWARDEN_DEB_CLEAN_ENV:-}" ]; then
     PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 TERM="${TERM:-dumb}" \
     ${VAULTWARDEN_DEB_WORKSPACE:+VAULTWARDEN_DEB_WORKSPACE="$VAULTWARDEN_DEB_WORKSPACE"} \
     ${OCI_REGISTRY_URL:+OCI_REGISTRY_URL="$OCI_REGISTRY_URL"} \
+    ${SOURCE_DATE_EPOCH:+SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"} \
     setsid --wait bash "$KIT/$(basename "$0")" "${ORIG_ARGS[@]}"
 fi
 trap 'trap - INT TERM HUP; echo "interrupted; stopping all build processes" >&2; kill -TERM 0 2>/dev/null; exit 130' INT TERM HUP
+# SOURCE_DATE_EPOCH from the environment dates a new changelog entry (and so every timestamp
+# in the package); without it the entry gets the current time. Two builds of the same inputs
+# with the same SOURCE_DATE_EPOCH, even in empty workspaces, give identical packages.
+ENTRY_EPOCH=${SOURCE_DATE_EPOCH:-}; unset SOURCE_DATE_EPOCH
+[[ -z $ENTRY_EPOCH || $ENTRY_EPOCH =~ ^[0-9]+$ ]] || { echo "SOURCE_DATE_EPOCH must be a number of seconds" >&2; exit 2; }
 
 mkdir -p "$WS"; WS=$(cd "$WS" && pwd -P)
 mkdir -p "$WS"/{cache/blobs,src,img,stage,out,state,logs}
@@ -161,23 +170,13 @@ echo "linux/$DEB_ARCH manifest $MANIFEST"
 step "Preflight: pinned digests and upstream recipes"
 PIN_LINE="$VERSION $INDEX amd64=${MAN[amd64]} arm64=${MAN[arm64]}"
 PINNED=$(awk -v v="$VERSION" '$1 == v' "$PINS" 2>/dev/null || true)
-NEW_PIN=0
-if [ -z "$PINNED" ]; then
-  if [ "$ACCEPT" = 1 ]; then NEW_PIN=1   # recorded below, once the recipes are also accepted
-  else
-    stop_review "Vaultwarden $VERSION is not recorded in upstream-reviewed/image-pins yet.
-  Read the release notes (https://github.com/$GH_REPO/releases/tag/$VERSION), then re-run with
-  --accept-upstream to record its digests:
-    $PIN_LINE"
-  fi
-elif [ "$PINNED" != "$PIN_LINE" ]; then
+if [ -n "$PINNED" ] && [ "$PINNED" != "$PIN_LINE" ]; then
   die "the digests of $IMAGE:$VERSION changed since they were recorded (re-tagged upstream?):
   recorded: $PINNED
   now:      $PIN_LINE
   Refusing. Find out why before you change upstream-reviewed/image-pins by hand."
-else
-  echo "digests match upstream-reviewed/image-pins"
 fi
+newest_accepted() { awk 'NF { print $1 }' "$PINS" 2>/dev/null | sort -V | tail -n 1; }
 
 # image config: version label, upstream commit, creation date
 CFG=$WS/src/config-$VERSION-$DEB_ARCH.json
@@ -199,24 +198,46 @@ if [ ! -f "$SRC/.complete-2" ]; then   # -2: since .env.template is part of the 
   done
   touch "$SRC/.complete-2"
 fi
+drift() { bash "$KIT/lib/drift.sh" compare "$REVIEWED" "$SRC" > "$WS/logs/upstream-drift.diff" \
+          && cmp -s "$SRC/LICENSE.txt" "$REVIEWED/LICENSE-AGPL-3.0"; }
 if [ "$ACCEPT" = 1 ]; then
-  bash "$KIT/lib/drift.sh" snapshot "$SRC" "$REVIEWED"
-  install -m 0644 "$SRC/LICENSE.txt" "$REVIEWED/LICENSE-AGPL-3.0"
-  if [ "$NEW_PIN" = 1 ]; then
-    printf '%s\n' "$PIN_LINE" >> "$PINS"
+  if [ -z "$PINNED" ]; then
+    { cat "$PINS" 2>/dev/null; printf '%s\n' "$PIN_LINE"; } | awk 'NF' | sort -V -k1,1 > "$PINS.new"
+    mv -f "$PINS.new" "$PINS"
     echo "recorded $VERSION in upstream-reviewed/image-pins"
   fi
-  echo "recorded the recipes of $VERSION ($COMMIT) as reviewed in $REVIEWED (commit the change)"
-elif ! bash "$KIT/lib/drift.sh" compare "$REVIEWED" "$SRC" > "$WS/logs/upstream-drift.diff"; then
+  # The snapshot of the recipes belongs to the newest accepted release: accepting an older one
+  # (a rollback target, an upgrade baseline) must not replace it.
+  if [ "$(newest_accepted)" = "$VERSION" ]; then
+    bash "$KIT/lib/drift.sh" snapshot "$SRC" "$REVIEWED"
+    install -m 0644 "$SRC/LICENSE.txt" "$REVIEWED/LICENSE-AGPL-3.0"
+    echo "recorded the recipes of $VERSION ($COMMIT) as reviewed in $REVIEWED (commit the change)"
+  else
+    echo "the recipes stay those of the newest accepted release, $(newest_accepted) (commit image-pins)"
+  fi
+elif [ -z "$PINNED" ]; then
+  # Shown with the release notes: what changed in the recipes since the newest reviewed release.
+  if ! drift; then
+    cat "$WS/logs/upstream-drift.diff"
+    cmp -s "$SRC/LICENSE.txt" "$REVIEWED/LICENSE-AGPL-3.0" || echo "LICENSE.txt differs from upstream-reviewed/LICENSE-AGPL-3.0 too"
+    echo "the container recipes or the settings list differ from the reviewed snapshot (diff above, also in"
+    echo "$WS/logs/upstream-drift.diff): check packaging/ against it as well"
+  fi
+  stop_review "Vaultwarden $VERSION is not recorded in upstream-reviewed/image-pins yet.
+  Read the release notes (https://github.com/$GH_REPO/releases/tag/$VERSION), then re-run with
+  --accept-upstream to record its digests:
+    $PIN_LINE"
+elif [ "$(newest_accepted)" != "$VERSION" ]; then
+  echo "digests match upstream-reviewed/image-pins; an older accepted release (the newest is"
+  echo "$(newest_accepted)): the recipe comparison applies to the newest only"
+elif ! drift; then
   cat "$WS/logs/upstream-drift.diff"
-  stop_review "upstream container recipes changed since they were last reviewed (diff above, also in
-  $WS/logs/upstream-drift.diff). The systemd unit re-implements them: update the packaging to
-  match, then re-run with --accept-upstream to record the review."
+  stop_review "upstream container recipes, settings list or licence changed since they were last
+  reviewed (diff above, also in $WS/logs/upstream-drift.diff). The systemd unit re-implements
+  them: update the packaging to match, then re-run with --accept-upstream to record the review."
 else
-  echo "upstream recipes match the reviewed snapshot"
+  echo "digests match upstream-reviewed/image-pins; upstream recipes match the reviewed snapshot"
 fi
-cmp -s "$SRC/LICENSE.txt" "$REVIEWED/LICENSE-AGPL-3.0" \
-  || stop_review "upstream's LICENSE.txt changed; review it, then re-run with --accept-upstream"
 if [ "$CHECK_ONLY" = 1 ]; then step "Preflight passed (--check: nothing built)"; exit 0; fi
 
 # ----------------------------------------------------------------------------- image
@@ -300,7 +321,14 @@ else
     fi
     bullet "Image index $INDEX."
     for m in "${MESSAGES[@]}"; do bullet "$m"; done
-    echo; echo " -- $MAINTAINER  $(date -R)"
+    # The entry must be dated after the one before it (Lintian rejects an entry without a new
+    # date), also when SOURCE_DATE_EPOCH is older: one second after it, still deterministic.
+    epoch=${ENTRY_EPOCH:-$(date +%s)}
+    if [ -f "$STATE/changelog" ]; then
+      prev=$(dpkg-parsechangelog -l "$STATE/changelog" -S Timestamp)
+      [ "$epoch" -gt "$prev" ] || epoch=$((prev + 1))
+    fi
+    echo; echo " -- $MAINTAINER  $(if [ -n "$ENTRY_EPOCH" ]; then LC_ALL=C date -R -u -d "@$epoch"; else date -R -d "@$epoch"; fi)"
     if [ -f "$STATE/changelog" ]; then echo; cat "$STATE/changelog"; fi
   } > "$CHANGELOG"
 fi
@@ -395,7 +423,7 @@ dpkg-deb --fsys-tarfile "$IDEB" >/dev/null || die "$IDEB does not read back comp
   echo "built $(date -R) on $DIST"; } > "$IDEB.buildinfo"
 if [ "$LINTIAN" = 1 ]; then
   step "Lintian"
-  rc=0; lintian --tag-display-limit 0 "$IDEB" > "$IDEB.lintian" 2>&1 || rc=$?
+  rc=0; lintian -I --pedantic --tag-display-limit 0 "$IDEB" > "$IDEB.lintian" 2>&1 || rc=$?
   if [ "$rc" -gt 1 ] && ! grep -qE '^[EWIPXCO]: ' "$IDEB.lintian"; then
     tail -5 "$IDEB.lintian"; die "Lintian did not run (exit $rc); the package stays in $INC"
   fi
@@ -405,9 +433,23 @@ if [ "$LINTIAN" = 1 ]; then
     rm -rf "$INC"
     die "Lintian reported errors/warnings (see $WS/out/$(basename "$IDEB").lintian); package removed, state not updated"
   fi
-  echo "Lintian: clean"
+  if grep -qE '^[IP]: ' "$IDEB.lintian"; then echo "Lintian: no errors or warnings; info/pedantic:"
+    grep -E '^[IP]: ' "$IDEB.lintian"
+  else echo "Lintian: clean (-I --pedantic)"; fi
 fi
 (cd "$INC" && sha256sum "$(basename "$IDEB")") > "$IDEB.sha256"
+# Provenance manifest. The kit commit is "<commit>+dirty" when uncommitted changes went into
+# the build, and empty when the kit is not a git checkout.
+KIT_COMMIT=""
+if command -v git >/dev/null && git -C "$KIT" -c safe.directory="$KIT" rev-parse HEAD >/dev/null 2>&1; then
+  KIT_COMMIT=$(git -C "$KIT" -c safe.directory="$KIT" rev-parse HEAD)
+  [ -z "$(git -C "$KIT" -c safe.directory="$KIT" status --porcelain --untracked-files=no)" ] || KIT_COMMIT+="+dirty"
+fi
+PROV_DEB=$(basename "$IDEB") PROV_DEB_SHA256=$(cut -d' ' -f1 "$IDEB.sha256") PROV_DEB_VERSION=$DEB_VERSION \
+PROV_DEB_ARCH=$DEB_ARCH PROV_DIST=$DIST PROV_SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH PROV_VERSION=$VERSION \
+PROV_IMAGE=$IMAGE PROV_INDEX=$INDEX PROV_MANIFEST=$MANIFEST PROV_COMMIT=$COMMIT PROV_WEB_VERSION=$WEB_VERSION \
+PROV_PROGRAM_SHA=$(sha256sum < "$BIN" | cut -d' ' -f1) PROV_KIT_COMMIT=$KIT_COMMIT PROV_FPR=$FPR \
+  py "$KIT/lib/provenance.py" > "$IDEB.provenance.json" || die "could not write the provenance manifest"
 for f in "$IDEB".*; do mv -f "$f" "$WS/out/"; done
 mv -f "$IDEB" "$WS/out/"
 rmdir "$INC"

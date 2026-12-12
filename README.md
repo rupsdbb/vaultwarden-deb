@@ -32,6 +32,17 @@ sudo apt update && sudo apt install vaultwarden
   in a network namespace with only loopback.
 - Network access to ghcr.io, api.github.com and raw.githubusercontent.com.
 
+## config.env
+
+| Setting | Meaning |
+|---|---|
+| `MAINTAINER` | `Name <address>` in the package's control file, changelog and copyright file (required) |
+| `DIST` | Debian release named in the changelog and indexed by the repository; empty: the build machine's |
+| `COPYRIGHT_YEARS` | year(s) for the packaging files' copyright |
+| `WORKSPACE` | build workspace (default `~/vaultwarden-deb-build`; `VAULTWARDEN_DEB_WORKSPACE` or `--workspace` override it) |
+| `WATCH_NOTIFY` | command that receives the release watcher's report on standard input |
+| `REPO_KEY` | fingerprint of the repository's signing key (written by `publish-vaultwarden-deb.sh --init`) |
+
 ## build-vaultwarden-deb.sh
 
 `build-vaultwarden-deb.sh [VERSION] [--check] [--revision N] [--message TEXT] [--workspace DIR]
@@ -46,24 +57,32 @@ sudo apt update && sudo apt install vaultwarden
 | container recipes (`docker/Dockerfile.debian`, `start.sh`, `healthcheck.sh`), the settings list `.env.template`, `LICENSE.txt` | GitHub at the image's commit label | compared with `upstream-reviewed/` |
 
 **Review gate.** A release not yet in `upstream-reviewed/image-pins` stops the build (exit 3)
-with the digest line to record. Read the release notes, then
+with the digest line to record, and with the diff of its recipes and settings list against the
+reviewed snapshot. Read the release notes, then
 `build-vaultwarden-deb.sh VERSION --accept-upstream` and commit `upstream-reviewed/`. The same
 happens when the container recipes, the settings list or the licence change (the systemd unit
 re-implements how the container starts the server; the settings diff shows added, renamed or
 retired settings). A recorded release whose digests changed upstream
-(re-tagged) is refused outright.
+(re-tagged) is refused outright. The snapshot belongs to the newest accepted release: accepting
+an older one (a rollback target, an upgrade baseline) records its digests only.
 
 **Checks before packaging:** CPU type of the binary; it links only libraries the package
 depends on (`libssl3t64`, `libmariadb3`, `libpq5`, glibc, libgcc); glibc no newer than this
 machine's; smoke test (libraries resolve, server starts with the package defaults, answers
-`/alive`, reports VERSION in `/api/version`, serves the web vault); Lintian (overrides only for
-the upstream binary and web vault). Besides the smoke test, the build runs the binary only for
+`/alive`, reports VERSION in `/api/version`, serves the web vault); Lintian `-I --pedantic`
+(errors and warnings fail the build; overrides only for the upstream binary and web vault). Besides the smoke test, the build runs the binary only for
 `--help`/`--version`, to generate its man page.
 
 **Output:** `out/vaultwarden_<version>-<rev>_<arch>.deb` with `.sha256` (written only after
-every check passed; the publish script requires it) and `.buildinfo` (digests, upstream
-commit, web vault version). Packages are reproducible: timestamps come from the changelog
-entry.
+every check passed; the publish script requires it), `.buildinfo` (digests, upstream
+commit, web vault version) and `.provenance.json` (the package's sha256, the image digests,
+upstream commit, kit commit and input fingerprint).
+
+**Reproducible builds.** Every timestamp in the package comes from the changelog entry. A new
+entry is dated `SOURCE_DATE_EPOCH` when it is set (CI uses the kit commit's time), otherwise
+the current time, and always after the entry before it. So the same inputs with the same
+`SOURCE_DATE_EPOCH` give byte-identical packages, even in empty workspaces; without it, only
+rebuilds in the same workspace are identical.
 
 **Debian revision:** 1 for a new upstream version; the previous revision again if nothing
 that goes into the package changed; previous+1 if the same version is rebuilt with different
@@ -78,9 +97,55 @@ Adds checked `.deb` files to `/srv/apt/vaultwarden`
 `gpg --export-secret-keys --armor <fpr>`), and puts `vaultwarden.sources` and the public key in
 the repository root. See `./publish-vaultwarden-deb.sh --help`.
 
+**Interrupted publishing.** New pool files are copied first, then the indexes, each also under
+`by-hash/SHA256/` and `by-hash/SHA512/<checksum>`, and the signed `Release` files last
+(`InRelease` last of all). Every file is written under a temporary `.new` name and renamed.
+An apt client over HTTP fetches the indexes the `InRelease` it read names, by their checksum,
+so if publishing stops at any point it still sees the old repository or the new one, never a
+mix; the next publish removes the leftover `.new` files and finishes. `tests/publish-test.sh`
+stops a publish after each stage and checks exactly that. A `file://` source (the publishing
+machine itself) is the exception: apt reads its plain index names, so between an interrupted
+publish and the next one `apt update` there reports a hash mismatch.
+
 On each client: copy `vaultwarden.sources` to `/etc/apt/sources.list.d/` and the public key to
 `/etc/apt/keyrings/vaultwarden-archive-keyring.gpg` (the `--init` output shows the commands),
 check the key's fingerprint against `REPO_KEY` on the build machine, then `apt update`.
+
+## Signing key
+
+The repository is signed with a GPG key in the publishing user's keyring (`REPO_KEY` in
+`config.env`). `--init` generates it without a passphrase, so publishing can run unattended:
+protect that account. It expires after 5 years.
+
+**Back it up** once, and keep the file offline; it is the only copy of the private key:
+
+```sh
+gpg --armor --export-secret-keys <REPO_KEY> > vaultwarden-repo-key.asc
+```
+
+**Restore** on a new or reinstalled publishing machine: copy the kit with its `config.env`,
+then
+
+```sh
+gpg --import vaultwarden-repo-key.asc
+./publish-vaultwarden-deb.sh --init --url <the URL clients use>   # installs the apt keyring here
+```
+
+**Expiry.** The publish script warns from 180 days before the key expires and refuses once it
+has. Clients check expiry against their own copy of the public key, so extending it means
+giving them the new copy before the old date:
+
+```sh
+gpg --quick-set-expire <REPO_KEY> 5y
+./publish-vaultwarden-deb.sh --init     # refreshes this machine's keyring and the key file in the repository
+# on each client (the key file named in its vaultwarden.sources, Signed-By:)
+curl -fsSL http://<host>/vaultwarden/vaultwarden-archive-keyring.gpg | sudo tee /etc/apt/keyrings/vaultwarden-archive-keyring.gpg >/dev/null
+```
+
+**A new key** (the old one lost or compromised) cannot be introduced without a break: remove
+`REPO_KEY` from `config.env` and the old key file
+(`/etc/apt/keyrings/vaultwarden-archive-keyring.gpg`) on the publishing machine, run `--init`
+(it makes a new key), and give every client the new key file as above.
 
 ## Releasing a new version
 
@@ -143,14 +208,53 @@ release no longer knows (`sudo /usr/libexec/vaultwarden/check-settings` checks b
 `ReadWritePaths=` drop-in; see `/usr/share/doc/vaultwarden/README.Debian`. Purge removes the
 settings and the site, never the vault data.
 
+## Rollback
+
+```sh
+apt list -a vaultwarden                         # versions the repository has
+sudo apt install vaultwarden=<previous version>
+```
+
+A newer Vaultwarden may migrate its database in a way an older one does not understand: back
+up the vault before an upgrade you may want to undo (`sqlite3 /var/lib/vaultwarden/db.sqlite3
+".backup FILE"`, see README.Debian). `--prune-pool 2` keeps the previous version for this.
+
+## GitHub Actions (amd64 and arm64)
+
+`.github/workflows/build.yml` builds the package on GitHub's native amd64 and arm64 runners,
+inside a `debian:trixie` container, so arm64 is checked without arm64 hardware. It runs the
+same `build-vaultwarden-deb.sh`, so it does the same checks: image digests, review gate,
+binary checks, smoke test and Lintian. Each package is then tested on Debian 13: on each
+runner a Debian 13 container with systemd as PID 1 (`tests/debian13-systemd.Dockerfile`) runs
+`tests/package-test.sh`, `tests/upgrade-test.sh`, `tests/publish-test.sh` and
+`tests/watch-test.sh`. A lint job runs `bash -n` and shellcheck. It runs on pushes to `main`,
+on pull requests, and by hand (Actions → build → Run workflow, optionally with a version).
+
+- Builds are dated from the kit commit (`SOURCE_DATE_EPOCH`), and the newest release is built
+  a second time in an empty workspace: the two `.deb` files must be identical.
+- It builds the newest release in `upstream-reviewed/image-pins`, so commit an accepted
+  release first; a release that is not accepted stops at the review gate there too.
+- The upgrade test starts from the accepted release before it, which the workflow builds as
+  well. With only one release accepted it starts from the same release repacked as revision
+  0 (`tests/make-older.sh`), and the run says so in a notice.
+- The packages are kept as workflow artifacts for 14 days. They are for checking, not for
+  publishing: each run starts with an empty workspace, so its revision is always `-1` and its
+  changelog and maintainer differ from your own builds. Publish packages built with your own
+  workspace.
+
 ## Tests
 
 - `tests/watch-test.sh`: the release watcher, offline with stand-ins (no sudo).
-- `tests/publish-test.sh`: the publish script against a throw-away repository (sudo; needs
-  `REPO_KEY`).
+- `tests/publish-test.sh`: the publish script against a throw-away repository: refusals,
+  pruning, dependency ranges, a publish stopped after each stage, key backup, restore and
+  expiry (sudo; needs `REPO_KEY`).
 - `tests/package-test.sh <deb>`: install, service, sandbox, settings, upgrade, data folder
-  drop-in, the nginx site, `setup-tls` and renewal (with a throw-away CA), remove and purge.
-  Needs nginx and openssl. **Test machine only.**
+  drop-in, the nginx site, `setup-tls` and renewal (with a throw-away CA), remove, install
+  again, and purge. Needs nginx and openssl. **Test machine only.**
+- `tests/upgrade-test.sh <old.deb> <new.deb>`: an upgrade through a signed APT repository with
+  the vault, an edited settings file, a drop-in and the HTTPS site in place; all must survive.
+  `tests/make-older.sh` makes a revision-0 stand-in when there is no older build. **Test
+  machine only.**
 
 ## Acknowledgements
 
