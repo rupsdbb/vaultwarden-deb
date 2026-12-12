@@ -118,7 +118,7 @@ c=(curl -fsS -k -m 5 --resolve vw.test:8443:127.0.0.1)
 t "HTTPS through nginx answers /alive" "${c[@]}" https://vw.test:8443/alive
 t "HTTPS reports $v" bash -c "[ \"\$(curl -fsS -k --resolve vw.test:8443:127.0.0.1 https://vw.test:8443/api/version)\" = '\"$v\"' ]"
 t "HSTS header sent" bash -c "curl -sS -k -D - -o /dev/null --resolve vw.test:8443:127.0.0.1 https://vw.test:8443/alive | grep -qi '^strict-transport-security: max-age=31536000'"
-t "HTTP redirects to HTTPS" bash -c "curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --resolve vw.test:8080:127.0.0.1 http://vw.test:8080/x | grep -qx '301 https://vw.test/x'"
+t "HTTP redirects to HTTPS" bash -c "curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --resolve vw.test:8080:127.0.0.1 http://vw.test:8080/x | grep -qx '301 https://vw.test:8443/x'"
 t "site sends X-Real-IP and the websocket upgrade" bash -c "grep -q 'X-Real-IP' /etc/nginx/sites-available/vaultwarden && grep -q 'Upgrade \$http_upgrade' /etc/nginx/sites-available/vaultwarden"
 t "websocket upgrade reaches Vaultwarden" bash -c "curl -sS -k -m 5 -o /dev/null -w '%{http_code}' --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' --resolve vw.test:8443:127.0.0.1 'https://vw.test:8443/notifications/anonymous-hub?token=x' | grep -qvE '^(502|504|000)$'"
 export cp_site; cp_site=$(sudo cat /etc/nginx/sites-available/vaultwarden)
@@ -202,6 +202,10 @@ section "7. Remove and purge"
 sudo apt-get remove -y vaultwarden >/dev/null 2>&1
 t "remove stops the service" bash -c "! systemctl is-active vaultwarden"
 t "remove keeps the settings and the data" bash -c "sudo test -f $ENV && sudo test -f /var/lib/vaultwarden/db.sqlite3"
+sudo apt-get install -y "$DEB" >/dev/null 2>&1
+t "install after remove: service active again" up
+t "install after remove: units not masked" bash -c "! systemctl list-unit-files vaultwarden.service vaultwarden-tls-renew.timer | grep -q masked"
+sudo apt-get remove -y vaultwarden >/dev/null 2>&1
 sudo apt-get purge -y vaultwarden > "$T/purge.log" 2>&1
 t "purge removes the settings" bash -c "! sudo test -e /etc/vaultwarden"
 t "purge keeps the vault data and says so" bash -c "sudo test -f /var/lib/vaultwarden/db.sqlite3 && grep -q 'was kept' '$T/purge.log'"

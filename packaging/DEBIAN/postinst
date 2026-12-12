@@ -26,6 +26,9 @@ if [ "$1" = configure ]; then
 fi
 
 if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then
+    # apt remove masks the units (postrm); installing again must undo that.
+    deb-systemd-helper unmask vaultwarden.service >/dev/null || true
+    deb-systemd-helper unmask vaultwarden-tls-renew.timer >/dev/null || true
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null || true
     fi

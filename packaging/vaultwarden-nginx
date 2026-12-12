@@ -121,7 +121,11 @@ render() {
     [ "$HSTS_MAX_AGE" = 0 ] || hsts="    add_header Strict-Transport-Security \"max-age=$HSTS_MAX_AGE\" always;"
     if [ -n "$LISTEN_HTTP" ]; then
         for l in ${LISTEN_HTTP//,/ }; do http+="    listen $l;"$'\n'; done
-        redirect=$'\n'"server {"$'\n'"$http    server_name $SERVER_NAME;"$'\n'"    return 301 https://\$host\$request_uri;"$'\n'"}"
+        # Redirect to the first HTTPS listen port (nothing appended for 443).
+        local first=${LISTEN_HTTPS%%,*} port
+        port=${first##*:}; port=${port%% *}
+        [ "$port" = 443 ] && port='' || port=":$port"
+        redirect=$'\n'"server {"$'\n'"$http    server_name $SERVER_NAME;"$'\n'"    return 301 https://\$host$port\$request_uri;"$'\n'"}"
     fi
     t=${t//%LISTEN_HTTPS%/$https}; t=${t//%SERVER_NAME%/$SERVER_NAME}
     t=${t//%TLS_CERT%/$TLS_CERT}; t=${t//%TLS_KEY%/$TLS_KEY}
