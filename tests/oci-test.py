@@ -122,6 +122,13 @@ with tempfile.TemporaryDirectory() as tmp:
     except SystemExit:
         stopped = True
     t("write_tree never writes through a link to outside OUT", stopped and not os.listdir(outside))
+    out2 = os.path.join(tmp, "out2"); os.makedirs(out2)   # fresh: out already has web-vault
+    hostile = {"web-vault": ("sym", 0o777, outside), "web-vault/a/b/c": ("file", 0o644, b"escaped")}
+    try:
+        oci.write_tree(hostile, out2); stopped = False
+    except SystemExit:
+        stopped = True
+    t("  ...nor creates directories outside OUT for a nested path", stopped and not os.listdir(outside))
 t("setuid file is refused", refused([layer(("vaultwarden", "file", b"x", 0o4755))]))
 t("fifo (unsupported type) is refused", refused([layer(("web-vault", "dir"), ("web-vault/p", "fifo"))]))
 fs = apply([layer(("./web-vault/../vaultwarden", "file", b"x"))])

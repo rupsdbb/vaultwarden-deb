@@ -227,12 +227,24 @@ def apply_layer(fs, tf, prefixes):
             die(f"{p}: unsupported entry type in the image")
 
 
+def make_parents(out, p):
+    """Create the directories above P inside OUT one at a time, refusing any symlink on the
+    way, so nothing is ever created through a link (os.makedirs would follow it)."""
+    cur = out
+    for part in p.split("/")[:-1]:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            die(f"{p}: {cur} is a symlink; refusing to create anything below it")
+        if not os.path.isdir(cur):
+            os.mkdir(cur)
+
+
 def write_tree(fs, out):
     root = os.path.realpath(out)
     for p in sorted(fs):
         kind, mode, payload = fs[p]
         dst = os.path.join(out, p)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        make_parents(out, p)
         # last line of defence: never write through a link to outside OUT
         parent = os.path.realpath(os.path.dirname(dst))
         if parent != root and not parent.startswith(root + os.sep):
