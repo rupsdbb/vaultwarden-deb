@@ -167,66 +167,54 @@ def under(path, prefixes):
     return any(path == p or path.startswith(p + "/") for p in prefixes)
 
 
-def cmd_extract(ref, digest, out, paths):
-    """Apply the layers bottom to top, keeping only entries under PATHs (files, directories,
-    symlinks, hard links within them), then write them below OUT. Device nodes, setuid bits
-    and links that leave the extracted trees are refused."""
-    reg = Registry(ref)
-    man = platform_manifest(reg, digest)
-    prefixes = [norm(p) for p in paths]
-    if any(not p for p in prefixes):
-        die("refusing to extract the whole image")
-    fs = {}   # path -> (kind, mode, payload)
-    for layer in man["layers"]:
-        if "zstd" in layer.get("mediaType", ""):
-            die(f"zstd layers are not supported ({layer['digest']})")
-        blob = reg.blob(layer["digest"])
-        raw = gzip.decompress(blob) if blob[:2] == b"\x1f\x8b" else blob
-        with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
-            members = tf.getmembers()
-            # whiteouts first: they hide the lower layers only
-            for m in members:
-                p = norm(m.name)
-                d, b = posixpath.split(p)
-                if b == ".wh..wh..opq":
-                    for k in [k for k in fs if k.startswith(d + "/")]:
-                        del fs[k]
-                elif b.startswith(".wh."):
-                    gone = posixpath.join(d, b[4:])
-                    for k in [k for k in fs if k == gone or k.startswith(gone + "/")]:
-                        del fs[k]
-            for m in members:
-                p = norm(m.name)
-                b = posixpath.basename(p)
-                if b.startswith(".wh.") or not under(p, prefixes):
-                    continue
-                # a non-directory replacing a directory hides everything below it
-                if not m.isdir():
-                    for k in [k for k in fs if k.startswith(p + "/")]:
-                        del fs[k]
-                mode = m.mode & 0o7777
-                if mode & (stat.S_ISUID | stat.S_ISGID):
-                    die(f"{p}: setuid/setgid in the image; refusing")
-                if m.isdir():
-                    fs[p] = ("dir", mode, None)
-                elif m.isfile():
-                    fs[p] = ("file", mode, tf.extractfile(m).read())
-                elif m.islnk():
-                    target = norm(m.linkname)
-                    if target not in fs or fs[target][0] != "file":
-                        die(f"{p}: hard link to {m.linkname} outside the extracted trees")
-                    fs[p] = ("file", mode, fs[target][2])
-                elif m.issym():
-                    t = posixpath.normpath(posixpath.join(posixpath.dirname(p), m.linkname)) \
-                        if not m.linkname.startswith("/") else norm(m.linkname)
-                    if not under(norm(t), prefixes):
-                        die(f"{p}: symlink to {m.linkname} leaves the extracted trees")
-                    fs[p] = ("sym", 0o777, m.linkname)
-                else:
-                    die(f"{p}: unsupported entry type in the image")
-    for p in prefixes:
-        if p not in fs:
-            die(f"/{p} not found in {ref}@{digest}")
+def apply_layer(fs, tf, prefixes):
+    """Apply one layer (an open tarfile) to FS (path -> (kind, mode, payload)), keeping only
+    entries under PREFIXES. Device nodes, setuid bits and links that leave the extracted
+    trees are refused."""
+    members = tf.getmembers()
+    # whiteouts first: they hide the lower layers only
+    for m in members:
+        p = norm(m.name)
+        d, b = posixpath.split(p)
+        if b == ".wh..wh..opq":   # opaque directory: drop everything below d ("" = the root)
+            for k in [k for k in fs if not d or k.startswith(d + "/")]:
+                del fs[k]
+        elif b.startswith(".wh."):
+            gone = posixpath.join(d, b[4:])
+            for k in [k for k in fs if k == gone or k.startswith(gone + "/")]:
+                del fs[k]
+    for m in members:
+        p = norm(m.name)
+        b = posixpath.basename(p)
+        if b.startswith(".wh.") or not under(p, prefixes):
+            continue
+        # a non-directory replacing a directory hides everything below it
+        if not m.isdir():
+            for k in [k for k in fs if k.startswith(p + "/")]:
+                del fs[k]
+        mode = m.mode & 0o7777
+        if mode & (stat.S_ISUID | stat.S_ISGID):
+            die(f"{p}: setuid/setgid in the image; refusing")
+        if m.isdir():
+            fs[p] = ("dir", mode, None)
+        elif m.isfile():
+            fs[p] = ("file", mode, tf.extractfile(m).read())
+        elif m.islnk():
+            target = norm(m.linkname)
+            if target not in fs or fs[target][0] != "file":
+                die(f"{p}: hard link to {m.linkname} outside the extracted trees")
+            fs[p] = ("file", mode, fs[target][2])
+        elif m.issym():
+            t = posixpath.normpath(posixpath.join(posixpath.dirname(p), m.linkname)) \
+                if not m.linkname.startswith("/") else norm(m.linkname)
+            if not under(norm(t), prefixes):
+                die(f"{p}: symlink to {m.linkname} leaves the extracted trees")
+            fs[p] = ("sym", 0o777, m.linkname)
+        else:
+            die(f"{p}: unsupported entry type in the image")
+
+
+def write_tree(fs, out):
     for p in sorted(fs):
         kind, mode, payload = fs[p]
         dst = os.path.join(out, p)
@@ -240,6 +228,28 @@ def cmd_extract(ref, digest, out, paths):
             os.chmod(dst, 0o755 if mode & 0o111 else 0o644)
         else:
             os.symlink(payload, dst)
+
+
+def cmd_extract(ref, digest, out, paths):
+    """Apply the layers bottom to top, keeping only entries under PATHs (files, directories,
+    symlinks, hard links within them), then write them below OUT."""
+    reg = Registry(ref)
+    man = platform_manifest(reg, digest)
+    prefixes = [norm(p) for p in paths]
+    if any(not p for p in prefixes):
+        die("refusing to extract the whole image")
+    fs = {}   # path -> (kind, mode, payload)
+    for layer in man["layers"]:
+        if "zstd" in layer.get("mediaType", ""):
+            die(f"zstd layers are not supported ({layer['digest']})")
+        blob = reg.blob(layer["digest"])
+        raw = gzip.decompress(blob) if blob[:2] == b"\x1f\x8b" else blob
+        with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
+            apply_layer(fs, tf, prefixes)
+    for p in prefixes:
+        if p not in fs:
+            die(f"/{p} not found in {ref}@{digest}")
+    write_tree(fs, out)
 
 
 if __name__ == "__main__":

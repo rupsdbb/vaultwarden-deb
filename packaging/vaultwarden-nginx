@@ -107,7 +107,7 @@ load() {
 check_cert() {
     [ -f "$TLS_CERT" ] || die "certificate $TLS_CERT not found (TLS_CERT in $SETTINGS)"
     [ -f "$TLS_KEY" ] || die "private key $TLS_KEY not found (TLS_KEY in $SETTINGS)"
-    command -v openssl >/dev/null || { echo "vaultwarden-nginx: warning: openssl missing, certificate not checked" >&2; return 0; }
+    command -v openssl >/dev/null || die "openssl is needed to check the certificate (apt install openssl)"
     openssl x509 -in "$TLS_CERT" -noout 2>/dev/null || die "$TLS_CERT is not a PEM certificate"
     [ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ] \
         || die "$TLS_KEY is not the key of $TLS_CERT"
@@ -211,11 +211,9 @@ check_ca() {  # check_ca CA KEY [CHAIN]: a CA certificate, the key is its key, v
         || die "$ca does not lead to the root $root${chain:+ (through $chain)}: $(tail -n 2 <<<"$out" | head -n 1)"
 }
 fpr() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null; }
-verify_leaf() {  # verify_leaf CERT CA CHAIN ROOT DIR: as a device would check it; prints openssl's reason
-    local cert=$1 ca=$2 chain=$3 root=$4 dir=$5
-    if [ -z "$root" ]; then openssl verify -CAfile "$ca" "$cert" 2>&1; return; fi
-    { cat "$ca"; [ -z "$chain" ] || cat "$chain"; } > "$dir/untrusted.pem"
-    openssl verify -CAfile "$root" -untrusted "$dir/untrusted.pem" "$cert" 2>&1
+verify_served() {  # verify_served FULLCHAIN ROOT: the chain exactly as nginx serves it, checked
+    # as a device trusting only ROOT checks it (path length, name constraints); prints the reason
+    openssl verify -CAfile "$2" -untrusted "$1" "$1" 2>&1
 }
 
 # Layout: each issued pair in its own directory, chosen by one symlink, so a crash can never
@@ -261,12 +259,12 @@ issue() {  # issue NAME CA KEY CHAIN ROOT: new pair in versions/, switched to in
     fi
     # checked the way devices check it: up to the root, with every CA's limits (path length,
     # name constraints); nothing changes when it fails
-    if ! out=$(verify_leaf "$w/cert.pem" "$ca" "$chain" "$root" "$w"); then
-        rm -rf "$w"; die "devices would reject the new certificate (${root:-$ca}): $(grep -m1 '^error' <<<"$out" || tail -n 1 <<<"$out")"
-    fi
     # served chain: the certificate, then the CA unless it is a root, then --chain
     { cat "$w/cert.pem"; self_signed "$ca" || cat "$ca"; [ -z "$chain" ] || cat "$chain"; } > "$w/fullchain.pem"
-    rm -f "$w/cert.pem" "$w/req.csr" "$w/ext.cnf" "$w/err" "$w/untrusted.pem"
+    if ! out=$(verify_served "$w/fullchain.pem" "${root:-$ca}"); then
+        rm -rf "$w"; die "devices would reject the new certificate (${root:-$ca}): $(grep -m1 '^error' <<<"$out" || tail -n 1 <<<"$out")"
+    fi
+    rm -f "$w/cert.pem" "$w/req.csr" "$w/ext.cnf" "$w/err"
     chmod 0644 "$w/fullchain.pem"; chmod 0600 "$w/privkey.pem"; chmod 0750 "$w"
     v=$VERSIONS/$(date -u +%Y%m%dT%H%M%SZ)-${w##*.}
     mv -T "$w" "$v"
@@ -358,7 +356,12 @@ setup_tls() {
 
 renew() {
     need_root
-    local force=0; [ "${1:-}" = --force ] && force=1
+    local force=0
+    case $# in
+        0) ;;
+        1) [ "$1" = --force ] || die "renew: unknown option $1 (usage: vaultwarden-nginx renew [--force])"; force=1 ;;
+        *) die "usage: vaultwarden-nginx renew [--force]" ;;
+    esac
     [ -f "$RENEW_CONF" ] || { say "no certificate issued by setup-tls: nothing to renew"; return 0; }
     local ca cakey chain root name before
     ca=$(get "$RENEW_CONF" CA); cakey=$(get "$RENEW_CONF" CA_KEY); chain=$(get "$RENEW_CONF" CHAIN); root=$(get "$RENEW_CONF" ROOT); name=$(get "$RENEW_CONF" NAME)

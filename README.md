@@ -257,6 +257,8 @@ on pull requests, and by hand (Actions → build → Run workflow, optionally wi
 ## Tests
 
 - `tests/watch-test.sh`: the release watcher, offline with stand-ins (no sudo).
+- `tests/oci-test.py`: the image layer logic of `lib/oci.py` (whiteouts, opaque directories,
+  links leaving the extracted trees, refused entry types) on layers built in memory.
 - `tests/publish-test.sh`: the publish script against a throw-away repository: refusals,
   pruning, dependency ranges, a publish stopped after each stage, key backup, restore and
   expiry (sudo; needs `REPO_KEY`).

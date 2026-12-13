@@ -120,7 +120,13 @@ t "HTTPS reports $v" bash -c "[ \"\$(curl -fsS -k --resolve vw.test:8443:127.0.0
 t "HSTS header sent" bash -c "curl -sS -k -D - -o /dev/null --resolve vw.test:8443:127.0.0.1 https://vw.test:8443/alive | grep -qi '^strict-transport-security: max-age=31536000'"
 t "HTTP redirects to HTTPS" bash -c "curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --resolve vw.test:8080:127.0.0.1 http://vw.test:8080/x | grep -qx '301 https://vw.test:8443/x'"
 t "site sends X-Real-IP and the websocket upgrade" bash -c "grep -q 'X-Real-IP' /etc/nginx/sites-available/vaultwarden && grep -q 'Upgrade \$http_upgrade' /etc/nginx/sites-available/vaultwarden"
-t "websocket upgrade reaches Vaultwarden" bash -c "curl -sS -k -m 5 -o /dev/null -w '%{http_code}' --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' --resolve vw.test:8443:127.0.0.1 'https://vw.test:8443/notifications/anonymous-hub?token=x' | grep -qvE '^(502|504|000)$'"
+# RFC 6455 handshake through nginx: 101 and the accept value derived from this sample key
+# (the connection then stays open, so curl stops at -m; its exit status is ignored)
+wsh=(--http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+curl -sS -k -m 3 -D "$T/ws.h" -o /dev/null "${wsh[@]}" --resolve vw.test:8443:127.0.0.1 'https://vw.test:8443/notifications/anonymous-hub?token=x' >/dev/null 2>&1
+t "websocket handshake through nginx: 101 Switching Protocols" grep -q '^HTTP/1.1 101' "$T/ws.h"
+t "  ...with the correct Sec-WebSocket-Accept" grep -qi '^sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=' "$T/ws.h"
+t "  ...and a request without upgrade headers is not upgraded" bash -c "! curl -sS -k -m 3 -o /dev/null -w '%{http_code}' --resolve vw.test:8443:127.0.0.1 'https://vw.test:8443/notifications/anonymous-hub?token=x' 2>/dev/null | grep -q 101"
 export cp_site; cp_site=$(sudo cat /etc/nginx/sites-available/vaultwarden)
 sudo sed -i 's/^MAX_BODY=.*/MAX_BODY=bad value/' $NG
 t "invalid settings refused, site unchanged" bash -c "! sudo vaultwarden-nginx enable && [ \"\$(sudo cat /etc/nginx/sites-available/vaultwarden)\" = \"\$cp_site\" ]" 
@@ -213,6 +219,15 @@ t "renew when nginx -t fails is refused" bash -c "! sudo vaultwarden-nginx renew
 t "  ...the previous pair is switched back, the new one removed" bash -c "[ \"\$(sudo readlink $TD/current)\" = '$c3' ] && [ \"\$(sudo find $TD/versions -mindepth 1 -maxdepth 1 -type d | wc -l)\" = 1 ] && [ \"\$(sudo openssl x509 -in $TD/fullchain.pem -noout -serial)\" = '$s3' ]"
 sudo rm -f /etc/nginx/conf.d/zz-vw-broken.conf
 t "  ...and still served once nginx is fixed" bash -c "sudo nginx -t && ${cc[*]} https://vw.test:8443/alive"
+t "renew refuses an unknown option" bash -c "! sudo vaultwarden-nginx renew --forse 2>&1 | grep -q renewed && sudo vaultwarden-nginx renew --forse 2>&1 | grep -q 'unknown option'"
+t "renew refuses extra arguments" bash -c "! sudo vaultwarden-nginx renew --force extra 2>&1 | grep -q renewed && [ \"\$(sudo readlink $TD/current)\" = '$c3' ]"
+# without openssl, enable must refuse rather than skip the certificate checks
+sudo mv /usr/bin/openssl /usr/bin/openssl.vw-test
+sudo cp -p /etc/nginx/sites-available/vaultwarden "$T/site.before"
+sudo vaultwarden-nginx enable > "$T/noossl.log" 2>&1; rc=$?
+sudo mv /usr/bin/openssl.vw-test /usr/bin/openssl
+t "enable without openssl refuses clearly" bash -c "[ $rc != 0 ] && grep -q 'openssl is needed' '$T/noossl.log'"
+t "  ...and leaves the site unchanged" sudo cmp -s "$T/site.before" /etc/nginx/sites-available/vaultwarden
 sudo flock $TD/.lock sleep 6 & lp=$!; sleep 1
 t "a second renewal while one runs is refused (lock)" bash -c "! sudo vaultwarden-nginx renew --force 2>&1 | grep -q renewed && [ \"\$(sudo readlink $TD/current)\" = '$c3' ]"
 wait $lp
