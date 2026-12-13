@@ -101,6 +101,27 @@ fs = apply([layer(("web-vault", "dir"), ("web-vault/a", "file", b"A"), ("web-vau
 t("relative symlink within the trees is kept", fs["web-vault/l"] == ("sym", 0o777, "a"))
 t("symlink leaving the trees (..) is refused", refused([layer(("web-vault", "dir"), ("web-vault/l", "sym", "../../etc/passwd"))]))
 t("absolute symlink outside the trees is refused", refused([layer(("web-vault", "dir"), ("web-vault/l", "sym", "/etc/passwd"))]))
+fs = apply([layer(("web-vault", "dir"), ("web-vault/target", "file", b"T"), ("web-vault/a", "sym", "/web-vault/target"))])
+t("absolute symlink inside the trees is made relative", fs["web-vault/a"] == ("sym", 0o777, "target"))
+fs = apply([layer(("web-vault", "dir"), ("web-vault/sub", "dir"), ("web-vault/sub/l", "sym", "/web-vault/index.html"))])
+t("  ...also from a subdirectory", fs["web-vault/sub/l"] == ("sym", 0o777, "../index.html"))
+t("relative symlink climbing above the image root is refused",
+  refused([layer(("web-vault", "dir"), ("web-vault/l", "sym", "../../web-vault/x"))]))
+t("an entry below a symlink is refused (same layer)",
+  refused([layer(("web-vault", "dir"), ("web-vault/d", "sym", "."), ("web-vault/d/x", "file", b"x"))]))
+t("an entry below a symlink is refused (later layer)",
+  refused([layer(("web-vault", "dir"), ("web-vault/d", "sym", ".")), layer(("web-vault/d/x", "file", b"x"))]))
+fs = apply([layer(("web-vault", "dir"), ("web-vault/d", "sym", ".")), layer(("web-vault/d", "dir"), ("web-vault/d/x", "file", b"x"))])
+t("a directory replacing a symlink is fine", fs["web-vault/d"][0] == "dir" and "web-vault/d/x" in fs)
+with tempfile.TemporaryDirectory() as tmp:
+    out, outside = os.path.join(tmp, "out"), os.path.join(tmp, "outside")
+    os.makedirs(out); os.makedirs(outside)
+    hostile = {"web-vault": ("sym", 0o777, outside), "web-vault/x": ("file", 0o644, b"escaped")}
+    try:
+        oci.write_tree(hostile, out); stopped = False
+    except SystemExit:
+        stopped = True
+    t("write_tree never writes through a link to outside OUT", stopped and not os.listdir(outside))
 t("setuid file is refused", refused([layer(("vaultwarden", "file", b"x", 0o4755))]))
 t("fifo (unsupported type) is refused", refused([layer(("web-vault", "dir"), ("web-vault/p", "fifo"))]))
 fs = apply([layer(("./web-vault/../vaultwarden", "file", b"x"))])

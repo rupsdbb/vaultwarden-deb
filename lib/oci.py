@@ -163,6 +163,11 @@ def norm(name):
     return "" if name == "." else name
 
 
+def ancestors(path):
+    parts = path.split("/")
+    return ["/".join(parts[:i]) for i in range(1, len(parts))]
+
+
 def under(path, prefixes):
     return any(path == p or path.startswith(p + "/") for p in prefixes)
 
@@ -188,6 +193,10 @@ def apply_layer(fs, tf, prefixes):
         b = posixpath.basename(p)
         if b.startswith(".wh.") or not under(p, prefixes):
             continue
+        # nothing may be placed below a symlink: writing it would follow the link
+        for a in ancestors(p):
+            if fs.get(a, ("",))[0] == "sym":
+                die(f"{p}: below the symlink {a}")
         # a non-directory replacing a directory hides everything below it
         if not m.isdir():
             for k in [k for k in fs if k.startswith(p + "/")]:
@@ -205,20 +214,31 @@ def apply_layer(fs, tf, prefixes):
                 die(f"{p}: hard link to {m.linkname} outside the extracted trees")
             fs[p] = ("file", mode, fs[target][2])
         elif m.issym():
-            t = posixpath.normpath(posixpath.join(posixpath.dirname(p), m.linkname)) \
-                if not m.linkname.startswith("/") else norm(m.linkname)
-            if not under(norm(t), prefixes):
+            if m.linkname.startswith("/"):
+                t = norm(m.linkname)   # absolute in the image: made relative, so it stays in OUT
+            else:
+                t = posixpath.normpath(posixpath.join(posixpath.dirname(p), m.linkname))
+                if t == ".." or t.startswith("../"):
+                    die(f"{p}: symlink to {m.linkname} climbs above the image root")
+            if not t or not under(t, prefixes):
                 die(f"{p}: symlink to {m.linkname} leaves the extracted trees")
-            fs[p] = ("sym", 0o777, m.linkname)
+            fs[p] = ("sym", 0o777, posixpath.relpath(t, posixpath.dirname(p) or "."))
         else:
             die(f"{p}: unsupported entry type in the image")
 
 
 def write_tree(fs, out):
+    root = os.path.realpath(out)
     for p in sorted(fs):
         kind, mode, payload = fs[p]
         dst = os.path.join(out, p)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
+        # last line of defence: never write through a link to outside OUT
+        parent = os.path.realpath(os.path.dirname(dst))
+        if parent != root and not parent.startswith(root + os.sep):
+            die(f"{p}: would be written outside {out}")
+        if os.path.lexists(dst) and (os.path.islink(dst) or kind != "dir"):
+            die(f"{p}: already exists in {out}")
         if kind == "dir":
             os.makedirs(dst, exist_ok=True)
             os.chmod(dst, 0o755)
