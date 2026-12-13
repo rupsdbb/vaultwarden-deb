@@ -18,8 +18,10 @@ case "$1" in
         # Certificates made by vaultwarden-nginx setup-tls (never ones you put there yourself).
         if [ -f /etc/vaultwarden/tls/.issued-by-vaultwarden-nginx ]; then
             rm -f /etc/vaultwarden/tls/fullchain.pem /etc/vaultwarden/tls/privkey.pem \
-                /etc/vaultwarden/tls/renew.env /etc/vaultwarden/tls/.issued-by-vaultwarden-nginx \
-                /etc/vaultwarden/tls/.prev-cert /etc/vaultwarden/tls/.prev-key
+                /etc/vaultwarden/tls/current /etc/vaultwarden/tls/renew.env \
+                /etc/vaultwarden/tls/.issued-by-vaultwarden-nginx /etc/vaultwarden/tls/.lock \
+                /etc/vaultwarden/tls/.prev-cert /etc/vaultwarden/tls/.prev-key /etc/vaultwarden/tls/*.tmp
+            rm -rf /etc/vaultwarden/tls/versions
             rmdir /etc/vaultwarden/tls 2>/dev/null || true
         fi
         # Settings go on purge. The vault itself (/var/lib/vaultwarden, or DATA_FOLDER) and the

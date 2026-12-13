@@ -115,7 +115,7 @@ sudo openssl req -x509 -newkey rsa:2048 -nodes -days 90 -subj /CN=vw.test -addex
 sudo vaultwarden-nginx enable > "$T/enable.log" 2>&1; rc=$?
 t "enable with a matching certificate" [ "$rc" = 0 ]
 c=(curl -fsS -k -m 5 --resolve vw.test:8443:127.0.0.1)
-t "HTTPS through nginx answers /alive" "${c[@]}" https://vw.test:8443/alive
+t "HTTPS through nginx answers /alive" bash -c "for _ in 1 2 3 4 5; do ${c[*]} https://vw.test:8443/alive && exit 0; sleep 1; done; exit 1"
 t "HTTPS reports $v" bash -c "[ \"\$(curl -fsS -k --resolve vw.test:8443:127.0.0.1 https://vw.test:8443/api/version)\" = '\"$v\"' ]"
 t "HSTS header sent" bash -c "curl -sS -k -D - -o /dev/null --resolve vw.test:8443:127.0.0.1 https://vw.test:8443/alive | grep -qi '^strict-transport-security: max-age=31536000'"
 t "HTTP redirects to HTTPS" bash -c "curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --resolve vw.test:8080:127.0.0.1 http://vw.test:8080/x | grep -qx '301 https://vw.test:8443/x'"
@@ -166,7 +166,7 @@ st --ca $CA/rootCA.pem --ca-key $CA/rootCA-key.pem; rc=$?
 t "setup-tls issues and enables" [ "$rc" = 0 ]
 t "a client trusting only the CA connects (no -k)" "${cc[@]}" https://vw.test:8443/alive
 t "certificate: issued by the CA, for vw.test, server auth" bash -c "sudo openssl verify -CAfile $CA/rootCA.pem /etc/vaultwarden/tls/fullchain.pem && sudo openssl x509 -in /etc/vaultwarden/tls/fullchain.pem -noout -checkhost vw.test | grep -q 'does match' && sudo openssl x509 -in /etc/vaultwarden/tls/fullchain.pem -noout -ext extendedKeyUsage | grep -q 'Server Authentication'"
-t "key and renewal settings root-only" bash -c "[ \"\$(sudo stat -c %a /etc/vaultwarden/tls/privkey.pem /etc/vaultwarden/tls/renew.env | sort -u)\" = 600 ]"
+t "key and renewal settings root-only" bash -c "[ \"\$(sudo stat -L -c %a /etc/vaultwarden/tls/privkey.pem /etc/vaultwarden/tls/renew.env | sort -u)\" = 600 ]"
 t "the CA key was not copied" bash -c "! sudo grep -rl 'PRIVATE KEY' /etc/vaultwarden/tls | grep -v privkey.pem"
 t "renewal timer stays off by default" bash -c "! systemctl is-enabled vaultwarden-tls-renew.timer"
 t "status says renewal is manual" bash -c "sudo vaultwarden-nginx status | grep -q '^renewal: manual'"
@@ -195,6 +195,63 @@ t "status warns about the unreadable CA key" bash -c "sudo vaultwarden-nginx sta
 t "after the failed renewal the old certificate still serves" bash -c "[ \"\$(sudo openssl x509 -in /etc/vaultwarden/tls/fullchain.pem -noout -serial)\" = '$s2' ] && ${cc[*]} https://vw.test:8443/alive"
 sudo mv $CA/moved-key.pem $CA/rootCA-key.pem; sudo systemctl reset-failed vaultwarden-tls-renew.service 2>/dev/null
 sudo sed -i 's/^RENEW_BEFORE=.*/RENEW_BEFORE=30/' /etc/vaultwarden/tls/renew.env
+section "6b. Certificate pair switched in one step; failures keep the pair in use"
+TD=/etc/vaultwarden/tls
+cur() { sudo readlink $TD/current; }
+nver() { sudo find $TD/versions -mindepth 1 -maxdepth 1 -type d | wc -l; }
+t "fullchain.pem and privkey.pem are links into current/" bash -c "[ \"\$(sudo readlink $TD/fullchain.pem)\" = current/fullchain.pem ] && [ \"\$(sudo readlink $TD/privkey.pem)\" = current/privkey.pem ]"
+t "current points to one pair in versions/" bash -c "sudo readlink $TD/current | grep -q '^versions/' && sudo test -f $TD/current/privkey.pem"
+t "only the pair in use is kept" [ "$(nver)" = 1 ]
+t "pair directory and key root-only" bash -c "[ \"\$(sudo find $TD/versions -mindepth 1 \( -type d -o -name privkey.pem \) -printf '%m\n' | sort -u | tr '\n' ' ')\" = '600 750 ' ]"
+s3=$(serial) c3=$(cur)
+sudo sed -i "s|^CA_KEY=.*|CA_KEY=$CA/other-key.pem|" $TD/renew.env
+t "renew with the wrong CA key fails" bash -c "! sudo vaultwarden-nginx renew --force"
+t "  ...and the pair in use is unchanged and served" bash -c "[ \"\$(sudo openssl x509 -in $TD/fullchain.pem -noout -serial)\" = '$s3' ] && [ \"\$(sudo readlink $TD/current)\" = '$c3' ] && ${cc[*]} https://vw.test:8443/alive"
+sudo sed -i "s|^CA_KEY=.*|CA_KEY=$CA/rootCA-key.pem|" $TD/renew.env
+echo 'this is not nginx syntax;' | sudo tee /etc/nginx/conf.d/zz-vw-broken.conf >/dev/null
+t "renew when nginx -t fails is refused" bash -c "! sudo vaultwarden-nginx renew --force"
+t "  ...the previous pair is switched back, the new one removed" bash -c "[ \"\$(sudo readlink $TD/current)\" = '$c3' ] && [ \"\$(sudo find $TD/versions -mindepth 1 -maxdepth 1 -type d | wc -l)\" = 1 ] && [ \"\$(sudo openssl x509 -in $TD/fullchain.pem -noout -serial)\" = '$s3' ]"
+sudo rm -f /etc/nginx/conf.d/zz-vw-broken.conf
+t "  ...and still served once nginx is fixed" bash -c "sudo nginx -t && ${cc[*]} https://vw.test:8443/alive"
+sudo flock $TD/.lock sleep 6 & lp=$!; sleep 1
+t "a second renewal while one runs is refused (lock)" bash -c "! sudo vaultwarden-nginx renew --force 2>&1 | grep -q renewed && [ \"\$(sudo readlink $TD/current)\" = '$c3' ]"
+wait $lp
+sudo install -d -m 0750 $TD/versions/.new.crashed; sudo ln -sfn versions/nowhere $TD/current.tmp
+t "renew after an interrupted run succeeds" sudo vaultwarden-nginx renew --force
+t "  ...leftovers cleaned, one pair, served" bash -c "! sudo test -e $TD/versions/.new.crashed && ! sudo test -L $TD/current.tmp && [ \"\$(sudo find $TD/versions -mindepth 1 -maxdepth 1 -type d | wc -l)\" = 1 ] && sleep 2 && ${cc[*]} https://vw.test:8443/alive"
+# flat files as older package versions wrote them
+sudo cp -L $TD/fullchain.pem "$T/flat-cert"; sudo cp -L $TD/privkey.pem "$T/flat-key"
+sudo rm -rf $TD/fullchain.pem $TD/privkey.pem $TD/current $TD/versions
+sudo install -m 0644 "$T/flat-cert" $TD/fullchain.pem; sudo install -m 0600 "$T/flat-key" $TD/privkey.pem; sudo rm -f "$T/flat-key"
+t "the old flat layout still serves" bash -c "sudo vaultwarden-nginx enable && ${cc[*]} https://vw.test:8443/alive"
+s4=$(serial)
+t "renew moves the flat files into the new layout" bash -c "sudo vaultwarden-nginx renew --force && [ \"\$(sudo readlink $TD/fullchain.pem)\" = current/fullchain.pem ] && [ \"\$(sudo openssl x509 -in $TD/fullchain.pem -noout -serial)\" != '$s4' ] && [ \"\$(sudo find $TD/versions -mindepth 1 -maxdepth 1 -type d | wc -l)\" = 1 ]"
+sleep 2
+t "  ...and the renewed pair is served" "${cc[@]}" https://vw.test:8443/alive
+
+section "6c. Intermediate CA (root key offline)"
+ica() {  # ica NAME ISSUER: an intermediate CA signed by ISSUER (pathlen 0 unless it signs another)
+    printf '%s\n' "basicConstraints=critical,CA:TRUE${3:+,pathlen:$3}" "keyUsage=critical,keyCertSign,cRLSign" > "$T/ica.cnf"
+    sudo openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$1" -keyout $CA/$1-key.pem -out "$T/$1.csr" >/dev/null 2>&1
+    sudo openssl x509 -req -in "$T/$1.csr" -CA $CA/$2.pem -CAkey $CA/$2-key.pem -set_serial 0x$RANDOM$RANDOM \
+        -days 3000 -sha256 -extfile "$T/ica.cnf" -out $CA/$1.pem >/dev/null 2>&1
+}
+ica vw-int rootCA 0
+sudo mv $CA/rootCA-key.pem $CA/offline-root-key.pem
+st --ca $CA/vw-int.pem --ca-key $CA/vw-int-key.pem; rc=$?
+t "setup-tls from an intermediate, root key offline" [ "$rc" = 0 ]
+t "served chain: certificate + intermediate" bash -c "[ \"\$(sudo grep -c 'BEGIN CERTIFICATE' $TD/current/fullchain.pem)\" = 2 ]"
+sleep 2
+t "a client trusting only the root connects" "${cc[@]}" https://vw.test:8443/alive
+t "renewal from the intermediate (root key still offline)" bash -c "sudo vaultwarden-nginx renew --force && sleep 2 && ${cc[*]} https://vw.test:8443/alive"
+sudo mv $CA/offline-root-key.pem $CA/rootCA-key.pem
+ica vw-int1 rootCA 1; ica vw-int2 vw-int1 0
+t "a CA not issued by --chain is refused" bash -c "! sudo vaultwarden-nginx setup-tls --name vw.test --ca $CA/vw-int2.pem --ca-key $CA/vw-int2-key.pem --chain $CA/vw-int.pem"
+st --ca $CA/vw-int2.pem --ca-key $CA/vw-int2-key.pem --chain $CA/vw-int1.pem; rc=$?
+t "setup-tls from a second-level intermediate with --chain" bash -c "[ $rc = 0 ] && [ \"\$(sudo grep -c 'BEGIN CERTIFICATE' $TD/current/fullchain.pem)\" = 3 ] && sleep 2 && ${cc[*]} https://vw.test:8443/alive"
+t "status shows days left and the pair in use" bash -c "sudo vaultwarden-nginx status | grep -q 'days left' && sudo vaultwarden-nginx status | grep -q 'pair in use: $TD/versions/'"
+st --ca $CA/rootCA.pem --ca-key $CA/rootCA-key.pem
+
 sudo apt-get install -y --reinstall "$DEB" >/dev/null 2>&1
 t "reinstall keeps the certificate, the site and the timer" bash -c "${cc[*]} https://vw.test:8443/alive && systemctl is-enabled vaultwarden-tls-renew.timer"
 

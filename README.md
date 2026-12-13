@@ -192,6 +192,16 @@ Renewal is manual by default: `sudo vaultwarden-nginx renew` before it expires (
 fewer than 30 days remain). Add `--timer` to `setup-tls` for a daily timer that does it for you
 (it needs the CA key to stay where it is).
 
+Better: keep your root CA key off the server. Make an intermediate CA for it (signed by your
+root, `pathlen:0`), and give that to `setup-tls --ca` / `--ca-key`. The site then serves the
+certificate plus the intermediate (`--chain` adds more), and your devices still trust only the
+root. A stolen server then gives away only the intermediate, which you can stop using.
+
+Each issued pair goes into its own directory under `/etc/vaultwarden/tls/versions/`, taken into
+use by switching one `current` symlink: a crash never pairs a new key with an old certificate,
+a pair nginx rejects is switched back, and the timer and a manual run never interleave (lock).
+Pairs from older package versions are moved into this layout by the next renewal.
+
 Or bring your own certificate: set `TLS_CERT`/`TLS_KEY` in `/etc/vaultwarden/nginx.env` and run
 `sudo vaultwarden-nginx enable` (renewing it is then up to you). `vaultwarden-nginx status`
 shows the site, the certificate's expiry and the renewal source.
@@ -249,8 +259,10 @@ on pull requests, and by hand (Actions → build → Run workflow, optionally wi
   pruning, dependency ranges, a publish stopped after each stage, key backup, restore and
   expiry (sudo; needs `REPO_KEY`).
 - `tests/package-test.sh <deb>`: install, service, sandbox, settings, upgrade, data folder
-  drop-in, the nginx site, `setup-tls` and renewal (with a throw-away CA), remove, install
-  again, and purge. Needs nginx and openssl. **Test machine only.**
+  drop-in, the nginx site, `setup-tls` and renewal (with a throw-away CA, also from an
+  intermediate with the root key away), renewal failures that must keep the pair in use (wrong
+  CA key, nginx rejecting the site, a concurrent run, an interrupted run), the move from the
+  older flat layout, remove, install again, and purge. Needs nginx and openssl. **Test machine only.**
 - `tests/upgrade-test.sh <old.deb> <new.deb>`: an upgrade through a signed APT repository with
   the vault, an edited settings file, a drop-in and the HTTPS site in place; all must survive.
   `tests/make-older.sh` makes a revision-0 stand-in when there is no older build. **Test

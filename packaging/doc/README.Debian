@@ -28,9 +28,10 @@ nginx site (disabled until you enable it)
   Upgrades re-render an enabled site; purge removes it. vaultwarden-nginx disable / status.
 
 Certificate from your own CA (e.g. mkcert's root CA your devices already trust)
-    vaultwarden-nginx setup-tls --ca rootCA.pem --ca-key rootCA-key.pem [--name NAME] [--timer]
+    vaultwarden-nginx setup-tls --ca CA.pem --ca-key CA-key.pem [--chain CHAIN.pem]
+                                [--name NAME] [--timer]
   issues a certificate (397 days) for NAME (default: the host of DOMAIN) signed by that CA
-  into /etc/vaultwarden/tls (key 0600), points nginx.env at it and enables the site.
+  into /etc/vaultwarden/tls, points nginx.env at it and enables the site.
   Renewal is manual by default: run `vaultwarden-nginx renew` before it expires (it reissues
   when fewer than 30 days remain; --force: now). With --timer, the daily
   vaultwarden-tls-renew.timer does that for you (RENEW_BEFORE in
@@ -39,6 +40,23 @@ Certificate from your own CA (e.g. mkcert's root CA your devices already trust)
   copied; renewal needs the CA key to stay where it was (status warns if it is not readable;
   run setup-tls again with its new place). setup-tls never replaces a certificate you put in
   place yourself (--force to switch). Purge removes the issued certificate, not the CA.
+
+  Keep the root key off this machine: whoever takes the server can use a CA key found on it
+  to issue certificates your devices trust for any name. Make an intermediate CA for this
+  server (signed by your root, pathlen:0, and ideally nameConstraints limited to your
+  domain), give it as --ca/--ca-key, and keep the root key offline. The served chain is
+  the certificate plus the intermediate; --chain adds any further certificates between the
+  intermediate and the root. Devices keep trusting only the root.
+
+  Layout: each issued pair is written to its own directory and taken into use by switching
+  one symlink, so a crash or a full disk never leaves a new key next to an old certificate:
+    /etc/vaultwarden/tls/versions/<id>/{fullchain.pem,privkey.pem}   (0750, key 0600)
+    /etc/vaultwarden/tls/current -> versions/<id>
+    /etc/vaultwarden/tls/{fullchain,privkey}.pem -> current/...      (what nginx.env names)
+  If nginx rejects the new pair, current is switched back and the new pair deleted; once it
+  works, older pairs are deleted. One setup-tls/renew runs at a time (lock .lock). Pairs
+  issued by older package versions (plain files) are moved into this layout by the next
+  renew or setup-tls; until then they keep working as they are.
 
 Sandbox
   The unit makes the whole filesystem read-only except /var/lib/vaultwarden. A DATA_FOLDER
