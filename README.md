@@ -193,9 +193,11 @@ fewer than 30 days remain). Add `--timer` to `setup-tls` for a daily timer that 
 (it needs the CA key to stay where it is).
 
 Better: keep your root CA key off the server. Make an intermediate CA for it (signed by your
-root, `pathlen:0`), and give that to `setup-tls --ca` / `--ca-key`. The site then serves the
-certificate plus the intermediate (`--chain` adds more), and your devices still trust only the
-root. A stolen server then gives away only the intermediate, which you can stop using.
+root, `pathlen:0`), and give that to `setup-tls --ca` / `--ca-key`, with the root certificate as
+`--root` (required; each new certificate is checked up to it as devices check it, before
+anything changes). The site then serves the certificate plus the intermediate (`--chain` adds
+more), and your devices still trust only the root. mkcert's root can't do this: it is made with
+`pathlen:0`, so devices reject anything below an intermediate of it (`setup-tls` refuses). A stolen server then gives away only the intermediate, which you can stop using.
 
 Each issued pair goes into its own directory under `/etc/vaultwarden/tls/versions/`, taken into
 use by switching one `current` symlink: a crash never pairs a new key with an old certificate,
@@ -260,7 +262,8 @@ on pull requests, and by hand (Actions → build → Run workflow, optionally wi
   expiry (sudo; needs `REPO_KEY`).
 - `tests/package-test.sh <deb>`: install, service, sandbox, settings, upgrade, data folder
   drop-in, the nginx site, `setup-tls` and renewal (with a throw-away CA, also from an
-  intermediate with the root key away), renewal failures that must keep the pair in use (wrong
+  intermediate with the root key away; refusing a missing `--root` and a `pathlen:0` root as
+  mkcert makes), renewal failures that must keep the pair in use (wrong
   CA key, nginx rejecting the site, a concurrent run, an interrupted run), the move from the
   older flat layout, remove, install again, and purge. Needs nginx and openssl. **Test machine only.**
 - `tests/upgrade-test.sh <old.deb> <new.deb>`: an upgrade through a signed APT repository with

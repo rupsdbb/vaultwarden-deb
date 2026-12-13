@@ -238,18 +238,35 @@ ica() {  # ica NAME ISSUER: an intermediate CA signed by ISSUER (pathlen 0 unles
 }
 ica vw-int rootCA 0
 sudo mv $CA/rootCA-key.pem $CA/offline-root-key.pem
-st --ca $CA/vw-int.pem --ca-key $CA/vw-int-key.pem; rc=$?
+s5=$(serial)
+t "an intermediate without --root is refused, pair unchanged" bash -c "! sudo vaultwarden-nginx setup-tls --name vw.test --ca $CA/vw-int.pem --ca-key $CA/vw-int-key.pem 2>&1 | grep -q issued && [ \"\$(sudo openssl x509 -in $TD/fullchain.pem -noout -serial)\" = '$s5' ]"
+t "--root that is not the intermediate's root is refused" bash -c "! sudo vaultwarden-nginx setup-tls --name vw.test --ca $CA/vw-int.pem --ca-key $CA/vw-int-key.pem --root $CA/leaf.pem"
+st --ca $CA/vw-int.pem --ca-key $CA/vw-int-key.pem --root $CA/rootCA.pem; rc=$?
 t "setup-tls from an intermediate, root key offline" [ "$rc" = 0 ]
+t "renew.env records the root" sudo grep -qx "ROOT=$CA/rootCA.pem" $TD/renew.env
 t "served chain: certificate + intermediate" bash -c "[ \"\$(sudo grep -c 'BEGIN CERTIFICATE' $TD/current/fullchain.pem)\" = 2 ]"
 sleep 2
 t "a client trusting only the root connects" "${cc[@]}" https://vw.test:8443/alive
 t "renewal from the intermediate (root key still offline)" bash -c "sudo vaultwarden-nginx renew --force && sleep 2 && ${cc[*]} https://vw.test:8443/alive"
 sudo mv $CA/offline-root-key.pem $CA/rootCA-key.pem
 ica vw-int1 rootCA 1; ica vw-int2 vw-int1 0
-t "a CA not issued by --chain is refused" bash -c "! sudo vaultwarden-nginx setup-tls --name vw.test --ca $CA/vw-int2.pem --ca-key $CA/vw-int2-key.pem --chain $CA/vw-int.pem"
-st --ca $CA/vw-int2.pem --ca-key $CA/vw-int2-key.pem --chain $CA/vw-int1.pem; rc=$?
+t "a CA not issued by --chain is refused" bash -c "! sudo vaultwarden-nginx setup-tls --name vw.test --ca $CA/vw-int2.pem --ca-key $CA/vw-int2-key.pem --root $CA/rootCA.pem --chain $CA/vw-int.pem"
+st --ca $CA/vw-int2.pem --ca-key $CA/vw-int2-key.pem --root $CA/rootCA.pem --chain $CA/vw-int1.pem; rc=$?
 t "setup-tls from a second-level intermediate with --chain" bash -c "[ $rc = 0 ] && [ \"\$(sudo grep -c 'BEGIN CERTIFICATE' $TD/current/fullchain.pem)\" = 3 ] && sleep 2 && ${cc[*]} https://vw.test:8443/alive"
 t "status shows days left and the pair in use" bash -c "sudo vaultwarden-nginx status | grep -q 'days left' && sudo vaultwarden-nginx status | grep -q 'pair in use: $TD/versions/'"
+# a root that may sign only server certificates (pathlen:0, as mkcert makes its root):
+# an intermediate under it is rejected by every device, so setup-tls must refuse it
+sudo openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=vw-root-pathlen0 \
+    -addext basicConstraints=critical,CA:TRUE,pathlen:0 -addext keyUsage=critical,keyCertSign,cRLSign \
+    -keyout $CA/root0-key.pem -out $CA/root0.pem >/dev/null 2>&1
+ica vw-int0 root0 0
+s6=$(serial) c6=$(cur)
+sudo vaultwarden-nginx setup-tls --name vw.test --ca $CA/vw-int0.pem --ca-key $CA/vw-int0-key.pem --root $CA/root0.pem > "$T/p0.log" 2>&1; rc=$?
+t "an intermediate under a pathlen:0 root is refused" bash -c "[ $rc != 0 ] && grep -q 'path length' '$T/p0.log'"
+t "  ...and the pair in use is unchanged and served" bash -c "[ \"\$(sudo openssl x509 -in $TD/fullchain.pem -noout -serial)\" = '$s6' ] && [ \"\$(sudo readlink $TD/current)\" = '$c6' ] && ${cc[*]} https://vw.test:8443/alive"
+t "a root given as --ca with a different --root is refused" bash -c "! sudo vaultwarden-nginx setup-tls --name vw.test --ca $CA/rootCA.pem --ca-key $CA/rootCA-key.pem --root $CA/root0.pem"
+sudo sed -i '/^ROOT=/d' $TD/renew.env
+t "renewal from an intermediate without ROOT in renew.env is refused" bash -c "! sudo vaultwarden-nginx renew --force 2>&1 | grep -q renewed && [ \"\$(sudo readlink $TD/current)\" = '$c6' ]"
 st --ca $CA/rootCA.pem --ca-key $CA/rootCA-key.pem
 
 sudo apt-get install -y --reinstall "$DEB" >/dev/null 2>&1

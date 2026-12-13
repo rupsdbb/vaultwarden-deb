@@ -6,14 +6,16 @@
 #                               /etc/vaultwarden/nginx.env and enable it (again after a change)
 #   vaultwarden-nginx disable   disable the site (the file stays)
 #   vaultwarden-nginx status    show whether it is enabled, its settings and the certificate
-#   vaultwarden-nginx setup-tls --ca CA.pem --ca-key CA-key.pem [--chain CHAIN.pem] [--name NAME]
-#                               [--timer] [--force]
+#   vaultwarden-nginx setup-tls --ca CA.pem --ca-key CA-key.pem [--root ROOT.pem [--chain CHAIN.pem]]
+#                               [--name NAME] [--timer] [--force]
 #                               issue a certificate for NAME (default: the host of DOMAIN in
 #                               vaultwarden.env) signed by an existing CA (e.g. mkcert's
 #                               rootCA.pem / rootCA-key.pem), store it in /etc/vaultwarden/tls
 #                               and enable the site. For an intermediate CA (the root key stays
-#                               offline) give it as --ca; --chain adds any certificates between
-#                               it and the root. --timer also enables the daily renewal
+#                               offline) give it as --ca and the root your devices trust as
+#                               --root (required then: the whole chain is checked against it,
+#                               the root's limits included); --chain adds any certificates
+#                               between the intermediate and the root. --timer also enables the daily renewal
 #                               timer (off by default: then run renew yourself before expiry)
 #   vaultwarden-nginx renew [--force]
 #                               reissue that certificate when it expires within RENEW_BEFORE
@@ -181,7 +183,7 @@ disable() {
 
 # ---------------------------------------------------------------- certificates from your CA
 check_ca() {  # check_ca CA KEY [CHAIN]: a CA certificate, the key is its key, valid for DAYS more
-    local ca=$1 key=$2 chain=${3:-}
+    local ca=$1 key=$2 chain=${3:-} root=${4:-}
     command -v openssl >/dev/null || die "openssl is not installed (apt install openssl)"
     [ -f "$ca" ] || die "CA certificate $ca not found"
     [ -r "$key" ] && [ -f "$key" ] || die "CA key $key not found or not readable"
@@ -192,10 +194,28 @@ check_ca() {  # check_ca CA KEY [CHAIN]: a CA certificate, the key is its key, v
         || die "$key is not the key of $ca"
     openssl x509 -in "$ca" -noout -checkend $((DAYS * 86400)) >/dev/null 2>&1 \
         || die "$ca expires within $DAYS days: a certificate from it would outlive it"
-    if [ -n "$chain" ]; then  # the certificates between an intermediate CA and the root
-        [ -f "$chain" ] && openssl x509 -in "$chain" -noout 2>/dev/null || die "chain $chain is not a PEM certificate file"
-        openssl verify -partial_chain -CAfile "$chain" "$ca" >/dev/null 2>&1 || die "$ca is not issued by the certificates in $chain"
+    if self_signed "$ca"; then
+        [ -z "$chain" ] || die "--chain is only for an intermediate CA; $ca is a root"
+        [ -z "$root" ] || [ "$(fpr "$root")" = "$(fpr "$ca")" ] || die "$ca is itself a root; --root $root is a different certificate"
+        return 0
     fi
+    # an intermediate: devices trust the root, so check the whole way up to it
+    [ -n "$root" ] || die "$ca is an intermediate CA: give the root your devices trust as --root ROOT.pem"
+    [ -f "$root" ] && openssl x509 -in "$root" -noout 2>/dev/null || die "root $root is not a PEM certificate"
+    self_signed "$root" || die "--root $root is not a root (self-signed) certificate"
+    if [ -n "$chain" ]; then
+        [ -f "$chain" ] && openssl x509 -in "$chain" -noout 2>/dev/null || die "chain $chain is not a PEM certificate file"
+    fi
+    local out
+    out=$(openssl verify -CAfile "$root" ${chain:+-untrusted "$chain"} "$ca" 2>&1) \
+        || die "$ca does not lead to the root $root${chain:+ (through $chain)}: $(tail -n 2 <<<"$out" | head -n 1)"
+}
+fpr() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null; }
+verify_leaf() {  # verify_leaf CERT CA CHAIN ROOT DIR: as a device would check it; prints openssl's reason
+    local cert=$1 ca=$2 chain=$3 root=$4 dir=$5
+    if [ -z "$root" ]; then openssl verify -CAfile "$ca" "$cert" 2>&1; return; fi
+    { cat "$ca"; [ -z "$chain" ] || cat "$chain"; } > "$dir/untrusted.pem"
+    openssl verify -CAfile "$root" -untrusted "$dir/untrusted.pem" "$cert" 2>&1
 }
 
 # Layout: each issued pair in its own directory, chosen by one symlink, so a crash can never
@@ -222,8 +242,8 @@ migrate_layout() {  # flat files from older package versions -> versions/flat-<d
 }
 self_signed() { [ "$(openssl x509 -in "$1" -noout -subject_hash)" = "$(openssl x509 -in "$1" -noout -issuer_hash)" ]; }
 
-issue() {  # issue NAME CA KEY CHAIN: new pair in versions/, switched to in one step; sets PREV
-    local name=$1 ca=$2 cakey=$3 chain=$4 w v
+issue() {  # issue NAME CA KEY CHAIN ROOT: new pair in versions/, switched to in one step; sets PREV
+    local name=$1 ca=$2 cakey=$3 chain=$4 root=$5 w v out
     migrate_layout
     install -d -m 0750 "$VERSIONS"
     rm -rf "$VERSIONS"/.new.* "$TLS_DIR"/.new.* "$TLS_DIR"/*.tmp   # left by an interrupted run
@@ -239,13 +259,14 @@ issue() {  # issue NAME CA KEY CHAIN: new pair in versions/, switched to in one 
         local err; err=$(cat "$w/err" 2>/dev/null); rm -rf "$w"
         die "issuing the certificate failed: $err"
     fi
-    # an intermediate CA is trusted here as the anchor; clients check up to their root
-    if ! openssl verify -partial_chain -CAfile "$ca" "$w/cert.pem" >/dev/null 2>&1; then
-        rm -rf "$w"; die "the new certificate does not verify against $ca"
+    # checked the way devices check it: up to the root, with every CA's limits (path length,
+    # name constraints); nothing changes when it fails
+    if ! out=$(verify_leaf "$w/cert.pem" "$ca" "$chain" "$root" "$w"); then
+        rm -rf "$w"; die "devices would reject the new certificate (${root:-$ca}): $(grep -m1 '^error' <<<"$out" || tail -n 1 <<<"$out")"
     fi
     # served chain: the certificate, then the CA unless it is a root, then --chain
     { cat "$w/cert.pem"; self_signed "$ca" || cat "$ca"; [ -z "$chain" ] || cat "$chain"; } > "$w/fullchain.pem"
-    rm -f "$w/cert.pem" "$w/req.csr" "$w/ext.cnf" "$w/err"
+    rm -f "$w/cert.pem" "$w/req.csr" "$w/ext.cnf" "$w/err" "$w/untrusted.pem"
     chmod 0644 "$w/fullchain.pem"; chmod 0600 "$w/privkey.pem"; chmod 0750 "$w"
     v=$VERSIONS/$(date -u +%Y%m%dT%H%M%SZ)-${w##*.}
     mv -T "$w" "$v"
@@ -270,12 +291,13 @@ prune() {  # once the site works with the new pair, only it stays (no old keys l
 
 setup_tls() {
     need_root
-    local ca='' cakey='' chain='' name='' force=0 timer=0
+    local ca='' cakey='' chain='' root='' name='' force=0 timer=0
     while [ $# -gt 0 ]; do
         case $1 in
             --ca) ca=${2:-}; shift 2 ;;
             --ca-key) cakey=${2:-}; shift 2 ;;
             --chain) chain=${2:-}; shift 2 ;;
+            --root) root=${2:-}; shift 2 ;;
             --name) name=${2:-}; shift 2 ;;
             --force) force=1; shift ;;
             --timer) timer=1; shift ;;
@@ -284,7 +306,8 @@ setup_tls() {
     done
     [ -n "$ca" ] && [ -n "$cakey" ] || die "setup-tls needs --ca CA.pem and --ca-key CA-key.pem"
     ca=$(readlink -f "$ca"); cakey=$(readlink -f "$cakey"); [ -z "$chain" ] || chain=$(readlink -f "$chain")
-    for f in "$ca" "$cakey" ${chain:+"$chain"}; do [[ $f =~ ^/[A-Za-z0-9._/-]+$ ]] || die "unsupported characters in path $f"; done
+    [ -z "$root" ] || root=$(readlink -f "$root")
+    for f in "$ca" "$cakey" ${chain:+"$chain"} ${root:+"$root"}; do [[ $f =~ ^/[A-Za-z0-9._/-]+$ ]] || die "unsupported characters in path $f"; done
     [ -f "$SETTINGS" ] || die "$SETTINGS is missing"
     if [ -z "$name" ]; then
         name=$(get "$SETTINGS" SERVER_NAME); name=${name%% *}
@@ -307,8 +330,8 @@ setup_tls() {
     fi
     DAYS=${DAYS:-397}
     lock
-    check_ca "$ca" "$cakey" "$chain"
-    issue "$name" "$ca" "$cakey" "$chain"
+    check_ca "$ca" "$cakey" "$chain" "$root"
+    issue "$name" "$ca" "$cakey" "$chain" "$root"
     local old_settings; old_settings=$(cat "$SETTINGS")
     set_kv "$SETTINGS" TLS_CERT "$DEF_CERT"; set_kv "$SETTINGS" TLS_KEY "$DEF_KEY"
     [ "$(get "$SETTINGS" SERVER_NAME)" = "$name" ] || [ -z "$(get "$SETTINGS" SERVER_NAME)" ] || set_kv "$SETTINGS" SERVER_NAME "$name"
@@ -317,7 +340,7 @@ setup_tls() {
         die "the site could not be enabled with the new certificate; previous certificate and settings restored"
     fi
     prune
-    printf 'CA=%s\nCA_KEY=%s\nCHAIN=%s\nNAME=%s\nDAYS=%s\nRENEW_BEFORE=30\n' "$ca" "$cakey" "$chain" "$name" "$DAYS" > "$RENEW_CONF.new"
+    printf 'CA=%s\nCA_KEY=%s\nCHAIN=%s\nROOT=%s\nNAME=%s\nDAYS=%s\nRENEW_BEFORE=30\n' "$ca" "$cakey" "$chain" "$root" "$name" "$DAYS" > "$RENEW_CONF.new"
     chmod 0600 "$RENEW_CONF.new"; mv -f "$RENEW_CONF.new" "$RENEW_CONF"
     : > "$ISSUED_MARK"
     if [ "$timer" = 1 ]; then
@@ -337,8 +360,8 @@ renew() {
     need_root
     local force=0; [ "${1:-}" = --force ] && force=1
     [ -f "$RENEW_CONF" ] || { say "no certificate issued by setup-tls: nothing to renew"; return 0; }
-    local ca cakey chain name before
-    ca=$(get "$RENEW_CONF" CA); cakey=$(get "$RENEW_CONF" CA_KEY); chain=$(get "$RENEW_CONF" CHAIN); name=$(get "$RENEW_CONF" NAME)
+    local ca cakey chain root name before
+    ca=$(get "$RENEW_CONF" CA); cakey=$(get "$RENEW_CONF" CA_KEY); chain=$(get "$RENEW_CONF" CHAIN); root=$(get "$RENEW_CONF" ROOT); name=$(get "$RENEW_CONF" NAME)
     DAYS=$(get "$RENEW_CONF" DAYS); before=$(get "$RENEW_CONF" RENEW_BEFORE); before=${before:-30}
     [[ $DAYS =~ ^[0-9]+$ && $before =~ ^[0-9]+$ ]] || die "$RENEW_CONF: bad DAYS or RENEW_BEFORE"
     if [ "$force" = 0 ] && [ -f "$DEF_CERT" ] && openssl x509 -in "$DEF_CERT" -noout -checkend $((before * 86400)) >/dev/null 2>&1; then
@@ -346,8 +369,8 @@ renew() {
         return 0
     fi
     lock
-    check_ca "$ca" "$cakey" "$chain"
-    issue "$name" "$ca" "$cakey" "$chain"
+    check_ca "$ca" "$cakey" "$chain" "$root"
+    issue "$name" "$ca" "$cakey" "$chain" "$root"
     if ! VW_NGINX_QUIET=$QUIET "$0" enable; then
         restore_prev
         die "the site rejected the renewed certificate; the previous one is restored"
